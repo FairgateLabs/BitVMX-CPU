@@ -4,8 +4,7 @@ version = "0.8.11"
 edition = "2021"
 
 [dependencies]
-config = "0.15.25"
-serde = "1.0.229"
+serde = "1.0.230"
 thiserror = "2.0.20"
 hex = "0.4.3"
 blake3 = "1.8.6"

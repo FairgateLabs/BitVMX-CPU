@@ -25,4 +25,16 @@ automatically and must be reviewed and admitted again.
 [[allow.exact]]
 crate = "chacha20"
 version = "0.10.2"
+
+[[allow.exact]]
+crate = "serde"
+version = "1.0.230"
+
+[[allow.exact]]
+crate = "serde_core"
+version = "1.0.230"
+
+[[allow.exact]]
+crate = "serde_derive"
+version = "1.0.230"
 ```
