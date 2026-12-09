@@ -40,7 +40,18 @@ pub struct NArySearchDefinition {
 }
 
 impl NArySearchDefinition {
-    pub fn new(aprox_max_steps: u64, nary: u8) -> NArySearchDefinition {
+    /// Builds the n-ary search geometry for a search space of `2^ceil(log2(aprox_max_steps))`
+    /// steps, i.e. steps `0..2^ceil(log2(aprox_max_steps))` (upper bound exclusive).
+    ///
+    /// Crate-internal on purpose: protocol code must obtain the geometry through
+    /// [`ProgramDefinition::nary_def`](crate::loader::program_definition::ProgramDefinition::nary_def),
+    /// which passes `max_steps + 1`. A prover may legally claim `last_step == max_steps`
+    /// (the on-chain COMMITMENT script checks `last_step <= max_steps`), and the search must
+    /// then be able to reach `step + 1 == max_steps`. Calling `new(max_steps, ..)` directly
+    /// leaves step `max_steps` outside the space when `max_steps` is a power of two, and
+    /// `get_hashes` panics at the end of the search (EMU-004). For any other `max_steps`,
+    /// `ceil(log2(max_steps + 1)) == ceil(log2(max_steps))`, so the `+ 1` changes nothing.
+    pub(crate) fn new(aprox_max_steps: u64, nary: u8) -> NArySearchDefinition {
         assert!(nary > 1 && nary.count_ones() == 1);
         let max_bits = f64::ceil(f64::log2(aprox_max_steps as f64));
         let max_steps = 2f64.powi(max_bits as i32) as u64;

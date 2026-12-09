@@ -196,7 +196,7 @@ fn for_each_straddling_pattern(
 /// the padding value. PASSES.
 #[test]
 fn emu005_verifier_conflict_step_decision_independent_of_padding() {
-    let nd = NArySearchDefinition::new(2000, 8);
+    let nd = ProgramDefinition::from_config(HELLO_YAML).unwrap().nary_def();
     let mut checked = 0;
     let cases = for_each_straddling_pattern(1, |round, base, h, prover, p, m, a| {
         // verifier's selected step is always <= min(L_p, H) - 1 <= H - 1
@@ -219,7 +219,7 @@ fn emu005_verifier_conflict_step_decision_independent_of_padding() {
 #[test]
 #[ignore = "EMU-005: fails until fixed"]
 fn emu005_verifier_read_value_decision_independent_of_padding() {
-    let nd = NArySearchDefinition::new(2000, 8);
+    let nd = ProgramDefinition::from_config(HELLO_YAML).unwrap().nary_def();
     let mut checked = 0;
     let mut differ = 0;
     let mut first: Option<String> = None;

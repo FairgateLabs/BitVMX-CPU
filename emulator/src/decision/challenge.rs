@@ -136,6 +136,16 @@ pub fn verifier_check_execution(
     save_non_checkpoint_steps: bool,
 ) -> Result<Option<u64>, EmulatorError> {
     let program_def = ProgramDefinition::from_config(program_definition_file)?;
+
+    // `claim_last_step` comes from the prover. The on-chain COMMITMENT script enforces
+    // 0 < claim_last_step <= max_steps, but never panic on it here (EMU-004).
+    if claim_last_step == 0 || claim_last_step > program_def.max_steps {
+        return Err(EmulatorError::ChallengeError(format!(
+            "Invalid prover claim: last_step {} must be in 1..={}",
+            claim_last_step, program_def.max_steps
+        )));
+    }
+
     let (result, last_step, last_hash) = program_def.get_execution_result(
         input.clone(),
         input_checkpoint_path,
@@ -143,6 +153,9 @@ pub fn verifier_check_execution(
         fail_config,
         save_non_checkpoint_steps,
     )?;
+    if last_step == 0 {
+        return Err(EmulatorError::CantObtainTrace);
+    }
 
     let input_is_valid = result == ExecutionResult::Halt(0, last_step);
     let same_step_and_hash = last_step == claim_last_step && last_hash == claim_last_hash;
@@ -166,8 +179,6 @@ pub fn verifier_check_execution(
 
     warn!("There is a discrepancy between the prover and verifier execution");
     warn!("This execution will be challenged");
-
-    assert!(claim_last_step > 0 && last_step > 0);
 
     // we use the minimum agreed step (that is one before the disagreement)
     let step_to_challenge = claim_last_step.min(last_step) - 1;

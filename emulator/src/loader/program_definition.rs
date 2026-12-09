@@ -49,8 +49,15 @@ impl ProgramDefinition {
         Ok(program)
     }
 
+    /// The n-ary search geometry for this program.
+    ///
+    /// The search space must contain every step up to and including `max_steps`, because a
+    /// claim of `last_step == max_steps` is valid on-chain. `NArySearchDefinition::new` covers
+    /// steps `< 2^ceil(log2(n))`, so `n = max_steps + 1` is passed: with `max_steps == 2^k`,
+    /// `n = max_steps` would stop at `2^k - 1` (EMU-004). For non-power-of-two `max_steps` the
+    /// geometry is identical either way.
     pub fn nary_def(&self) -> NArySearchDefinition {
-        NArySearchDefinition::new(self.max_steps, self.nary_search)
+        NArySearchDefinition::new(self.max_steps + 1, self.nary_search)
     }
 
     pub fn load_program(&self) -> Result<Program, EmulatorError> {
