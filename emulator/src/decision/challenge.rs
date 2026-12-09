@@ -1,7 +1,7 @@
 use bitvmx_cpu_definitions::{
     challenge::{ChallengeType, EquivocationKind, ProverFinalTraceType, ProverHashesAndStepType},
     constants::{CHUNK_SIZE, LAST_STEP_INIT},
-    memory::Chunk,
+    memory::{Chunk, MemoryAccessType},
     trace::{generate_initial_step_hash, hashvec_to_string, validate_step_hash, TraceRWStep},
 };
 
@@ -675,9 +675,12 @@ pub fn verifier_choose_challenge(
         });
     }
 
-    // check const read value
-    let is_read_1_conflict = prover_read_1.value != my_trace.read_1.value;
-    let is_read_2_conflict = prover_read_2.value != my_trace.read_2.value;
+    // check const read value, only for reads the instruction actually uses: the EXECUTE
+    // leaves don't bind the contents of unused read slots
+    let is_read_1_used = trace.mem_witness.read_1() != MemoryAccessType::Unused;
+    let is_read_2_used = trace.mem_witness.read_2() != MemoryAccessType::Unused;
+    let is_read_1_conflict = is_read_1_used && prover_read_1.value != my_trace.read_1.value;
+    let is_read_2_conflict = is_read_2_used && prover_read_2.value != my_trace.read_2.value;
 
     if ((is_read_1_conflict || is_read_2_conflict) && force == ForceChallenge::No)
         || force == ForceChallenge::InputData
@@ -761,6 +764,14 @@ pub fn verifier_choose_challenge(
             } else {
                 conflict_last_step.max(my_conflict_last_step)
             };
+
+            // A read last_step of 0 can't be published (the EXECUTE leaves reject it, EMU-003),
+            // but never underflow on prover-controlled data
+            if step_to_challenge == 0 {
+                return Err(EmulatorError::ChallengeError(
+                    "read value challenge with last_step 0".to_string(),
+                ));
+            }
 
             let mut bits = nary_def.step_bits_for_round(1, step_to_challenge - 1);
 
