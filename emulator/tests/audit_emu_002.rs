@@ -4,8 +4,8 @@
 //!
 //! * `emu002_honest_program_reads_initial_sp` (runs normally): precondition, shows that
 //!   hello-world reads SP (x2) with `last_step == LAST_STEP_INIT` and value 0xE080_0000.
-//! * The other tests assert the CORRECT behaviour and are `#[ignore]`d because they fail
-//!   until EMU-002 is fixed. Run them with `--include-ignored`.
+//! * The other tests assert the CORRECT behaviour. They pass since the EMU-012 fix
+//!   (registers committed as initialized data), which also fixes EMU-002.
 
 use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
@@ -90,7 +90,6 @@ fn emu002_honest_program_reads_initial_sp() {
 /// Expected: the SP word must not be part of the "zero-initialized" ranges used by the
 /// on-chain uninitialized_challenge, because its initial value is not zero.
 #[test]
-#[ignore = "EMU-002: fails until fixed"]
 fn emu002_uninitialized_ranges_exclude_sp() {
     let program_def = ProgramDefinition::from_config(PDF).unwrap();
     let program = program_def.load_program().unwrap();
@@ -109,7 +108,6 @@ fn emu002_uninitialized_ranges_exclude_sp() {
 /// against a correct (honest) trace. Builds the exact script the client builds
 /// (`uninitialized_challenge` with `get_uninitialized_ranges`) and runs it.
 #[test]
-#[ignore = "EMU-002: fails until fixed"]
 fn emu002_malicious_verifier_cannot_win_against_honest_sp_read() {
     let program_def = ProgramDefinition::from_config(PDF).unwrap();
     let program = program_def.load_program().unwrap();
@@ -137,7 +135,6 @@ fn emu002_malicious_verifier_cannot_win_against_honest_sp_read() {
 /// honest verifier must pick a challenge that the on-chain script accepts.
 /// Runs the full emulator protocol (prover_execute .. verifier_choose_challenge).
 #[test]
-#[ignore = "EMU-002: fails until fixed"]
 fn emu002_honest_verifier_wins_when_prover_lies_about_initial_sp() {
     let (t, selector) = first_initial_sp_read();
     let k = t.step_number;

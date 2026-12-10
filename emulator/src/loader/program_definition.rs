@@ -64,7 +64,34 @@ impl ProgramDefinition {
         //extract the path from config path and concat with elf
         let elf_path = self.config_path.split("/").collect::<Vec<&str>>();
         let elf_file = format!("{}/{}", elf_path[..elf_path.len() - 1].join("/"), self.elf);
-        load_elf(&elf_file, false)
+        let program = load_elf(&elf_file, false)?;
+        self.check_input_section(&program)?;
+        Ok(program)
+    }
+
+    /// The input section must exist under its configured name (`merge_sections` must not
+    /// have merged it into another section), be a writable NOBITS section, and hold all the
+    /// declared inputs. A PROGBITS input section would keep its ELF contents in the
+    /// initialized-data chunks instead of the actual input (EMU-006).
+    fn check_input_section(&self, program: &Program) -> Result<(), EmulatorError> {
+        let name = &self.input_section_name;
+        let section = program.find_section_by_name(name).ok_or_else(|| {
+            EmulatorError::CantLoadPorgram(format!("Input section {} not found", name))
+        })?;
+        if section.is_code || section.initialized || !section.is_write {
+            return Err(EmulatorError::CantLoadPorgram(format!(
+                "Input section {} must be a writable NOBITS (zero-initialized) section",
+                name
+            )));
+        }
+        let input_size: u64 = self.inputs.iter().map(|input| input.size).sum();
+        if input_size > section.size as u64 {
+            return Err(EmulatorError::CantLoadPorgram(format!(
+                "Inputs ({} bytes) do not fit in the input section {} ({} bytes)",
+                input_size, name, section.size
+            )));
+        }
+        Ok(())
     }
 
     pub fn load_program_from_checkpoint(

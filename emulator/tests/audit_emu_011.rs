@@ -6,13 +6,12 @@
 //! is labeled correctly; later chunks overlap and contain data from another address.
 //!
 //! Tests:
-//! * `emu011_chunks_match_memory` (BUG test, ignored until fixed): every word of every
+//! * `emu011_chunks_match_memory` (BUG test, passes since the fix): every word of every
 //!   code/initialized chunk must equal the program memory at `base_addr + 4*i`, and the
 //!   chunks must tile each section without overlap.
 //! * `emu011_malicious_verifier_wins_opcode_challenge_against_honest_pc` (BUG test,
-//!   ignored until fixed): with the honest opcode for a PC outside the first chunk, the
+//!   passes since the fix): with the honest opcode for a PC outside the first chunk, the
 //!   on-chain `opcode_challenge` built from the chunk the emulator selects must reject.
-//! * `emu011_demo_*` (DEMONSTRATIONS, pass while the bug exists).
 
 use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
@@ -75,7 +74,6 @@ fn overlapping_pairs(chunks: &[Chunk]) -> usize {
 }
 
 #[test]
-#[ignore = "EMU-011: fails until fixed"]
 fn emu011_chunks_match_memory() {
     let mut failures = vec![];
     for elf in ELFS {
@@ -131,7 +129,6 @@ fn malicious_opcode_challenge_result() -> Option<(u32, u32, bool)> {
 }
 
 #[test]
-#[ignore = "EMU-011: fails until fixed"]
 fn emu011_malicious_verifier_wins_opcode_challenge_against_honest_pc() {
     if let Some((pc, opcode, verifier_wins)) = malicious_opcode_challenge_result() {
         assert!(
@@ -139,21 +136,4 @@ fn emu011_malicious_verifier_wins_opcode_challenge_against_honest_pc() {
             "opcode challenge succeeded against honest pc 0x{pc:08x} opcode 0x{opcode:08x}"
         );
     }
-}
-
-#[test]
-fn emu011_demo_chunk_bases_advance_by_words_not_bytes() {
-    let program = load_elf(ELFS[1], false).unwrap();
-    let chunks = program.get_code_chunks(CHUNK_SIZE);
-    assert!(chunks.len() > 1, "need a code section larger than one chunk");
-    // Same section: base advances by CHUNK_SIZE bytes but each chunk spans CHUNK_SIZE*4 bytes.
-    assert_eq!(chunks[1].base_addr - chunks[0].base_addr, CHUNK_SIZE);
-    assert_eq!(chunks[0].data.len() as u32 * 4, CHUNK_SIZE * 4);
-}
-
-#[test]
-fn emu011_demo_malicious_verifier_wins_against_honest_pc() {
-    let (_, _, verifier_wins) =
-        malicious_opcode_challenge_result().expect("expected a mislabeled code word");
-    assert!(verifier_wins);
 }

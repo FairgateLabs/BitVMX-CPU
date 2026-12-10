@@ -7,8 +7,7 @@
 //!   * `get_initialized_chunks` adds chunk(s) with the loader's initial register values;
 //!   * `verifier_choose_challenge` routes a never-written register read to InitializedData.
 //!
-//! All tests assert the EXPECTED behaviour and are `#[ignore]`d because they fail on the
-//! current tree (no register chunk exists). Run them with `--include-ignored`.
+//! All tests assert the EXPECTED behaviour and pass since the fix.
 
 use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
@@ -113,7 +112,6 @@ fn initialized_challenge_for(read_1: TraceRead, read_2: TraceRead, read_selector
 }
 
 #[test]
-#[ignore = "EMU-012: fails until fixed"]
 fn emu012_registers_not_in_uninitialized_ranges() {
     let program_def = ProgramDefinition::from_config(PDF).unwrap();
     let program = program_def.load_program().unwrap();
@@ -127,7 +125,6 @@ fn emu012_registers_not_in_uninitialized_ranges() {
 }
 
 #[test]
-#[ignore = "EMU-012: fails until fixed"]
 fn emu012_initialized_chunks_hold_initial_registers() {
     for elf in ELFS {
         let program = load_elf(elf, false).unwrap();
@@ -150,7 +147,6 @@ fn emu012_initialized_chunks_hold_initial_registers() {
 
 /// A malicious verifier must not win either static-data challenge against the honest SP read.
 #[test]
-#[ignore = "EMU-012: fails until fixed"]
 fn emu012_honest_sp_read_not_challengeable() {
     let program_def = ProgramDefinition::from_config(PDF).unwrap();
     let program = program_def.load_program().unwrap();
@@ -177,7 +173,6 @@ fn emu012_honest_sp_read_not_challengeable() {
 
 /// Wrong initial values of any register must be provable with InitializedData.
 #[test]
-#[ignore = "EMU-012: fails until fixed"]
 fn emu012_wrong_initial_register_is_challengeable() {
     for (idx, lie) in [(2u32, 0u32), (2, INITIAL_SP + 4), (5, 7), (33, 1)] {
         let read = TraceRead::new(REGISTERS_BASE_ADDRESS + 4 * idx, lie, LAST_STEP_INIT);
@@ -191,7 +186,6 @@ fn emu012_wrong_initial_register_is_challengeable() {
 /// End to end: the prover lies "SP = 0" at its first read; the honest verifier must pick
 /// InitializedData and the script must accept it.
 #[test]
-#[ignore = "EMU-012: fails until fixed"]
 fn emu012_honest_verifier_wins_when_prover_lies_about_initial_sp() {
     let (t, selector) = first_initial_sp_read();
     let k = t.step_number;

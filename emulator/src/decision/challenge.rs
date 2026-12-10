@@ -738,7 +738,7 @@ pub fn verifier_choose_challenge(
                     address: conflict_address,
                     input_for_address: value,
                 });
-            } else if (section.initialized && force == ForceChallenge::No)
+            } else if ((section.initialized || section.registers) && force == ForceChallenge::No)
                 || force == ForceChallenge::InitializedData
             {
                 info!("Verifier choose to challenge invalid INITIALIZED DATA");

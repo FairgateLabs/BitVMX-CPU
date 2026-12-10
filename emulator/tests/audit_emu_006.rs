@@ -1,25 +1,28 @@
 //! EMU-006: `Program::get_uninitialized_ranges` edge cases around the input section.
 //!
 //! Tests:
-//! * `emu006_input_exactly_fills_section_real_elf` (BUG test, ignored until fixed):
+//! * `emu006_input_exactly_fills_section_real_elf` (BUG test, passes since the fix):
 //!   hello-world.elf has a 0x2000-byte `.input` section. A program definition whose
 //!   inputs total exactly 0x2000 bytes executes fine, but `get_uninitialized_ranges`
 //!   (called by the client while building the "uninitialized" challenge leaf) panics.
-//! * `emu006_demo_exact_fill_panics` (DEMONSTRATION, `#[should_panic]`): same panic on a
-//!   synthetic program. Starts failing once the bug is fixed (delete it then).
 //! * `emu006_tail_ranges_and_script_regression` (regression guard, passes before and
 //!   after the fix): the tail range for input_size < section size is correct and the
 //!   on-chain `uninitialized_challenge` script accepts/rejects at the right boundaries.
-//! * `emu006_progbits_input_tail_not_uninitialized` (BUG test, ignored until fixed): if the
+//! * `emu006_progbits_input_tail_not_uninitialized` (BUG test, passes since the fix): if the
 //!   input section is PROGBITS (initialized), its tail is still reported as uninitialized,
 //!   so a dishonest verifier can win an UninitializedData challenge against an honest read
 //!   of non-zero ELF data.
-//! * `emu006_progbits_input_words_not_initialized_chunks` (BUG test, ignored, related
-//!   follow-up): with a PROGBITS input section, the input words are also part of the
-//!   `InitializedData` chunks (with ELF contents instead of the actual input), so a
-//!   dishonest verifier can win an InitializedData challenge against an honest input read.
+//! * `emu006_progbits_input_words_not_initialized_chunks` (ignored, low-level): with a
+//!   PROGBITS input section, the input words are also part of the `InitializedData` chunks
+//!   (with ELF contents instead of the actual input), so a dishonest verifier could win an
+//!   InitializedData challenge against an honest input read. Unreachable since the fix:
+//!   `ProgramDefinition::load_program` rejects PROGBITS input sections.
+//! * `emu006_load_program_rejects_*` (pass since the fix): `load_program` returns an error
+//!   for a PROGBITS or read-only input section, a missing input section and inputs larger
+//!   than the section, instead of building wrong leaves or panicking later.
 //! * `emu006_demo_missing_input_section_panics` (DEMONSTRATION, `#[should_panic]`): a wrong
-//!   `input_section_name` panics instead of returning an error.
+//!   `input_section_name` still panics in `get_uninitialized_ranges` when called directly;
+//!   through `load_program` it is an error.
 
 use std::path::PathBuf;
 
@@ -129,7 +132,6 @@ fn any_range_contains(sections: &SectionDefinition, addr: u32) -> bool {
 }
 
 #[test]
-#[ignore = "EMU-006: fails until fixed"]
 fn emu006_input_exactly_fills_section_real_elf() {
     let dir = tmp_dir("exact-fill");
     std::fs::copy(HELLO_ELF, dir.join("hello-world.elf")).unwrap();
@@ -162,15 +164,6 @@ fn emu006_input_exactly_fills_section_real_elf() {
     println!("uninitialized ranges: {:x?}", ranges.ranges);
     assert!(!any_range_contains(&ranges, in_start));
     assert!(!any_range_contains(&ranges, in_end - 3));
-}
-
-#[test]
-#[should_panic(expected = "exceeds input section size")]
-fn emu006_demo_exact_fill_panics() {
-    // DEMONSTRATION of the current (buggy) behaviour: delete once EMU-006 is fixed.
-    let program = synthetic_program(false, None);
-    let def = def_with_inputs(&[INPUT_SIZE as u64]);
-    let _ = program.get_uninitialized_ranges(&def);
 }
 
 #[test]
@@ -207,7 +200,6 @@ fn emu006_tail_ranges_and_script_regression() {
 }
 
 #[test]
-#[ignore = "EMU-006: fails until fixed"]
 fn emu006_progbits_input_tail_not_uninitialized() {
     // PROGBITS input section (e.g. a C buffer declared with __attribute__((section(".input")))
     // and an initializer) whose tail holds non-zero ELF data.
@@ -231,7 +223,7 @@ fn emu006_progbits_input_tail_not_uninitialized() {
 }
 
 #[test]
-#[ignore = "EMU-006 (related follow-up): fails until fixed"]
+#[ignore = "EMU-006: unreachable, load_program rejects PROGBITS input sections"]
 fn emu006_progbits_input_words_not_initialized_chunks() {
     // PROGBITS input section with all-zero ELF content (what GCC emits for a buffer
     // declared with __attribute__((section(".input")))); the actual input overwrites it.
@@ -270,9 +262,106 @@ fn emu006_progbits_input_words_not_initialized_chunks() {
 #[test]
 #[should_panic(expected = "Input section not found")]
 fn emu006_demo_missing_input_section_panics() {
-    // DEMONSTRATION of the current behaviour: a wrong section name panics.
+    // DEMONSTRATION: called directly, a wrong section name panics (load_program
+    // returns an error first, see emu006_load_program_rejects_missing_input_section).
     let program = synthetic_program(false, None);
     let mut def = def_with_inputs(&[4]);
     def.input_section_name = ".inputs".to_string();
     let _ = program.get_uninitialized_ranges(&def);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Load-time validation (option B): ProgramDefinition::load_program checks the input section
+// ---------------------------------------------------------------------------------------------
+
+const SHT_PROGBITS: u32 = 1;
+const SHF_WRITE: u32 = 1;
+
+/// Copies hello-world.elf into `dir` with the `.input` section header changed by `patch`
+/// (receives sh_type and sh_flags), writes a program definition with the given input sizes
+/// and section name, and returns `load_program()`'s result.
+fn load_patched(
+    name: &str,
+    patch: impl Fn(&mut u32, &mut u32),
+    sizes: &[u64],
+    section_name: &str,
+) -> Result<emulator::loader::program::Program, emulator::EmulatorError> {
+    let dir = tmp_dir(name);
+    let mut elf = std::fs::read(HELLO_ELF).unwrap();
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let shoff = u32_at(&elf, 0x20) as usize;
+    let (shentsize, shnum, shstrndx) = (u16_at(&elf, 0x2E), u16_at(&elf, 0x30), u16_at(&elf, 0x32));
+    let strtab = u32_at(&elf, shoff + shstrndx * shentsize + 16) as usize;
+    let input_hdr = (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|&h| {
+            let n = strtab + u32_at(&elf, h) as usize;
+            elf[n..].starts_with(b".input\0")
+        })
+        .expect(".input section header");
+    let (mut sh_type, mut sh_flags) = (u32_at(&elf, input_hdr + 4), u32_at(&elf, input_hdr + 8));
+    patch(&mut sh_type, &mut sh_flags);
+    elf[input_hdr + 4..input_hdr + 8].copy_from_slice(&sh_type.to_le_bytes());
+    elf[input_hdr + 8..input_hdr + 12].copy_from_slice(&sh_flags.to_le_bytes());
+    if sh_type == SHT_PROGBITS {
+        // PROGBITS needs file contents: point at the start of the file (any bytes will do)
+        elf[input_hdr + 16..input_hdr + 20].copy_from_slice(&0u32.to_le_bytes());
+    }
+    std::fs::write(dir.join("hello-world.elf"), &elf).unwrap();
+    let inputs: String = sizes
+        .iter()
+        .map(|s| format!("  - size: {}\n    owner: prover\n", s))
+        .collect();
+    let yaml = dir.join("audit_emu_006.yaml");
+    std::fs::write(
+        &yaml,
+        format!(
+            "elf: hello-world.elf\nnary_search: 8\nmax_steps: 2000\ninput_section_name: {}\ninputs:\n{}",
+            section_name, inputs
+        ),
+    )
+    .unwrap();
+    ProgramDefinition::from_config(&fwd(&yaml)).unwrap().load_program()
+}
+
+fn expect_load_error(res: Result<emulator::loader::program::Program, emulator::EmulatorError>, needle: &str) {
+    match res {
+        Ok(_) => panic!("load_program accepted an invalid input section"),
+        Err(e) => {
+            println!("load_program error: {}", e);
+            assert!(format!("{:?}", e).contains(needle), "unexpected error: {:?}", e);
+        }
+    }
+}
+
+#[test]
+fn emu006_load_program_accepts_hello_world() {
+    assert!(load_patched("accept", |_, _| {}, &[8], ".input").is_ok());
+    // exact fill (0x2000 bytes) is valid too
+    assert!(load_patched("accept-full", |_, _| {}, &[4096, 4096], ".input").is_ok());
+}
+
+#[test]
+fn emu006_load_program_rejects_progbits_input_section() {
+    let res = load_patched("progbits", |t, _| *t = SHT_PROGBITS, &[8], ".input");
+    expect_load_error(res, "writable NOBITS");
+}
+
+#[test]
+fn emu006_load_program_rejects_read_only_input_section() {
+    let res = load_patched("read-only", |_, f| *f &= !SHF_WRITE, &[8], ".input");
+    expect_load_error(res, "writable NOBITS");
+}
+
+#[test]
+fn emu006_load_program_rejects_missing_input_section() {
+    let res = load_patched("missing", |_, _| {}, &[8], ".inputs");
+    expect_load_error(res, "not found");
+}
+
+#[test]
+fn emu006_load_program_rejects_oversized_inputs() {
+    let res = load_patched("oversized", |_, _| {}, &[4096, 4097], ".input");
+    expect_load_error(res, "do not fit");
 }
