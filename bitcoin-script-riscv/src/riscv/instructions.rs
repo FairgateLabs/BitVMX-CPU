@@ -35,7 +35,7 @@ pub fn validate_register_address(
 
         let base = if i < 3 {
             //verify the constant part of the address
-            stack.byte(((base_register_address & 0xFF00_0000 >> (i * 8)) >> ((3 - i) * 8)) as u8)
+            stack.byte(((base_register_address & (0xFF00_0000 >> (i * 8))) >> ((3 - i) * 8)) as u8)
         } else {
             //verify the address pointed by the register
             stack.copy_var(register)
@@ -107,6 +107,14 @@ pub fn verify_rd_not_zero(stack: &mut StackTracker, rd: StackVariable) {
     stack.op_verify();
 }
 
+/// Single-step instructions always run at micro 0. The micro of step `s+1` is already bound
+/// to the agreed step `s`, so this is defence in depth (SCR-007 item 4).
+pub fn verify_micro_zero(stack: &mut StackTracker, micro: StackVariable) {
+    stack.move_var(micro);
+    let zero = stack.number(0);
+    stack.equals(micro, true, zero, true);
+}
+
 pub fn op_nop(stack: &mut StackTracker, trace_read: &STraceRead) -> STraceStep {
     verify_nop_opcode(stack, trace_read);
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::default());
@@ -164,8 +172,7 @@ pub fn op_ecall(
     let ecall = stack_halt.number_u32(0x00000073);
     stack_halt.equals(trace_read.opcode, true, ecall, true);
 
-    //micro is not used
-    move_and_drop(&mut stack_halt, trace_read.micro);
+    verify_micro_zero(&mut stack_halt, trace_read.micro);
 
     //save the program counter
     stack_halt.to_altstack();
@@ -231,7 +238,7 @@ fn op_ecall_continue(
     );
     let ecall = stack.number_u32(0x00000073);
     stack.equals(trace_read.opcode, true, ecall, true);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
     stack.to_altstack(); // pc
     move_and_drop(stack, trace_read.read_2_value);
     move_and_drop(stack, trace_read.read_2_add);
@@ -276,8 +283,7 @@ pub fn op_conditional(
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::no_write());
 
-    //micro is not used
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -416,7 +422,7 @@ pub fn op_jal(
     move_and_drop(stack, trace_read.read_1_value);
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     let pc = stack.copy_var(trace_read.program_counter);
 
@@ -465,7 +471,7 @@ pub fn op_jalr(
     //these value are not used. can be droped or we can avoid to commit them
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -536,7 +542,7 @@ pub fn op_arithmetic_imm(
     //these value are not used. can be droped or we can avoid to commit them
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::rur());
 
@@ -639,8 +645,7 @@ pub fn op_arithmetic(
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::registers());
 
-    //these value are not used. can be droped or we can avoid to commit them
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -819,7 +824,7 @@ pub fn op_upper(
     // These value are not used
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
     move_and_drop(stack, trace_read.read_1_add);
     move_and_drop(stack, trace_read.read_1_value);
 
@@ -990,6 +995,12 @@ pub fn execute_step(
     }
 }
 
+fn decode_or_not_implemented(opcode: u32) -> Result<Instruction, ScriptValidation> {
+    riscv_decode::decode(opcode).map_err(|e| {
+        ScriptValidation::InstructionNotImplemented(format!("0x{:08x}: {:?}", opcode, e))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn verify(
     instruction_mapping: &Option<InstructionMapping>,
@@ -1015,10 +1026,16 @@ pub fn verify(
     let micro = trace.read_pc.pc.get_micro();
 
     if let Some(mapping) = instruction_mapping {
-        let instruction = riscv_decode::decode(opcode).unwrap();
-        println!("instruction to verify: {:?}", instruction);
-        let key = get_key_from_instruction_and_micro(&instruction, micro);
-        let (verification_script, _requires_witness) = mapping.get(&key).unwrap();
+        let instruction = decode_or_not_implemented(opcode)?;
+        let (verification_script, _requires_witness) =
+            get_key_from_instruction_and_micro(&instruction, micro)
+                .and_then(|key| mapping.get(&key))
+                .ok_or_else(|| {
+                    ScriptValidation::InstructionNotImplemented(format!(
+                        "{:?} micro {}",
+                        instruction, micro
+                    ))
+                })?;
         stack.custom(verification_script.clone(), consumes, false, 0, "verify");
     } else {
         verify_execution(
@@ -1044,9 +1061,7 @@ pub fn verify_execution(
     micro: u8,
     program: ProgramSpec,
 ) -> Result<(), ScriptValidation> {
-    let instruction = riscv_decode::decode(opcode).unwrap();
-    println!("instruction to verify: {:?}", instruction);
-    // println!("instruction to hex: {:2x}", instruction.into());
+    let instruction = decode_or_not_implemented(opcode)?;
     let result_step = execute_step(
         stack,
         &trace_read,

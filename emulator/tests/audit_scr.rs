@@ -10,7 +10,7 @@
 //!
 //! Test kinds (same convention as the EMU audit):
 //! * `scrNNN_demo_*`: shows a bug that is not fixed in the CPU (SCR-004 is fixed in the client).
-//! * `scrNNN_*` (no prefix): asserts the fixed behaviour (SCR-001, 002, 003, 005, 006).
+//! * `scrNNN_*` (no prefix): asserts the fixed behaviour (SCR-001, 002, 003, 005, 006, 007).
 //! * `fuzz_*` / `check_*`: regression checks that must keep passing.
 //!
 //! Run: `cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignored`
@@ -32,6 +32,7 @@ use bitvmx_cpu_definitions::{
     },
 };
 use emulator::{
+    ExecutionResult,
     constants::REGISTERS_BASE_ADDRESS,
     executor::{fetcher::execute_step, utils::FailConfiguration, verifier::verify_script},
     loader::program::{Program, Section},
@@ -669,4 +670,89 @@ fn scr006_read_value_witness_is_what_rejects() {
         addi.mem_witness.write(),
     );
     assert!(execute_challenge(&challenge));
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCR-007: minor items (1: unsupported opcodes, 2: RV64 shifts, 4: micro of single-step leaves,
+// 8: `verify` panics)
+// ---------------------------------------------------------------------------------------------
+
+/// Opcodes `riscv_decode` decodes but no leaf implements: `unimp` (csrrw x0, cycle, x0, as in the
+/// compliance ELFs), csrrs, `Illegal` (0x00000000), mret, wfi, fence.i.
+const UNSUPPORTED: [u32; 6] = [0xc000_1073, 0x0000_2073, 0x0000_0000, 0x3020_0073, 0x1050_0073, 0x0000_100f];
+
+/// Item 1: the leaf key lookup returns `None` for them instead of panicking.
+#[test]
+fn scr007_unsupported_opcodes_have_no_leaf_key() {
+    for opcode in UNSUPPORTED {
+        assert!(riscv_decode::decode(opcode).is_ok(), "0x{:08x} should decode", opcode);
+        assert_eq!(get_key_from_opcode(opcode, 0), None, "0x{:08x}", opcode);
+    }
+    assert_eq!(get_key_from_opcode(0xffff_ffff, 0), None, "undecodable");
+}
+
+/// Item 8: `verify` (the emulator's `verify_on_chain` mode) returns an error for an unsupported or
+/// undecodable opcode instead of panicking, with and without the instruction mapping.
+#[test]
+fn scr007_verify_rejects_unsupported_opcode_without_panicking() {
+    let honest = &run_instruction(NOP, &[], &[])[0];
+    for opcode in UNSUPPORTED.into_iter().chain([0xffff_ffff]) {
+        let mut t = honest.clone();
+        t.read_pc.opcode = opcode;
+        let with_mapping = std::panic::catch_unwind(|| verify_script(&t, REGISTERS_BASE_ADDRESS, mapping()).is_err());
+        let direct = std::panic::catch_unwind(|| verify_script(&t, REGISTERS_BASE_ADDRESS, &None).is_err());
+        assert!(matches!(with_mapping, Ok(true)), "0x{:08x} with mapping: {:?}", opcode, with_mapping);
+        assert!(matches!(direct, Ok(true)), "0x{:08x} direct: {:?}", opcode, direct);
+    }
+}
+
+/// Item 2: an OP-IMM shift with opcode bit 25 (RV64 shamt bit 5) set is not executed: the scripts
+/// can't prove it. Also with rd = x0, which used to be executed as a nop.
+#[test]
+fn scr007_emulator_rejects_rv64_shift_encodings() {
+    for (f7, f3) in [(0x00, 1), (0x00, 5), (0x20, 5)] {
+        for rd in [5, 0] {
+            for shamt in [0, 3, 31] {
+                let opcode = enc_shift(f7 | 1, shamt, 6, f3, rd);
+                let mut p = machine(opcode, &[(6, 0x8000_0001)], &[]);
+                let r = execute_step(&mut p, false, false, FailConfiguration::default());
+                assert!(
+                    matches!(r, Err(ExecutionResult::InstructionNotImplemented(op, _)) if op == opcode),
+                    "0x{:08x}: {:?}", opcode, r
+                );
+                // control: the RV32 encoding (bit 25 clear) runs and is proven
+                let t = &run_instruction(enc_shift(f7, shamt, 6, f3, rd), &[(6, 0x8000_0001)], &[])[0];
+                assert!(honest_leaf_accepts(t), "0x{:08x}", opcode);
+            }
+        }
+    }
+}
+
+/// Item 4: the single-step leaves now assert that the step starts at micro 0. Each honest trace
+/// is accepted, and the same trace with a non-zero read micro is rejected.
+#[test]
+fn scr007_single_step_leaves_reject_nonzero_micro() {
+    let cases: Vec<(&str, u32, Vec<(u32, u32)>)> = vec![
+        ("add", enc_r(0x00, 3, 2, 0, 1), vec![(2, 5), (3, 7)]),
+        ("divu", enc_r(0x01, 3, 2, 5, 1), vec![(2, 100), (3, 7)]),
+        ("addi", enc_i(5, 2, 0, 1, 0x13), vec![(2, 5)]),
+        ("slli", enc_shift(0x00, 3, 2, 1, 1), vec![(2, 5)]),
+        ("lui", enc_u(0x1234_5000, 1, 0x37), vec![]),
+        ("auipc", enc_u(0x1234_5000, 1, 0x17), vec![]),
+        ("beq", enc_b(8, 3, 2, 0), vec![(2, 5), (3, 5)]),
+        ("jal", enc_j(8, 1), vec![]),
+        ("jalr", enc_i(4, 2, 0, 1, 0x67), vec![(2, CODE)]),
+        ("ecall halt", ECALL, vec![(17, 93), (10, 0)]),
+        ("ecall other", ECALL, vec![(17, 64), (10, 7)]),
+    ];
+    for (name, opcode, regs) in cases {
+        let honest = &run_instruction(opcode, &regs, &[])[0];
+        assert_eq!(honest.read_pc.pc.get_micro(), 0);
+        assert!(honest_leaf_accepts(honest), "{}: honest trace rejected", name);
+        for micro in [1u8, 2, 15] {
+            let mut forged = honest.clone();
+            forged.read_pc.pc = ProgramCounter::new(honest.read_pc.pc.get_address(), micro);
+            assert!(!honest_leaf_accepts(&forged), "{}: micro {} accepted", name, micro);
+        }
+    }
 }

@@ -324,7 +324,11 @@ pub fn op_store_micro_2(
     let write_addr = stack.number_u32(base_register_address + 0x80); //address of AUX1
     stack.rename(write_addr, "write_add");
 
-    //as the read_1_value and read_2_value are masked, we are going to just add them instead of doing or
+    // read_1_value and read_2_value are the masked results of micro 0 (`create_alignment_table`)
+    // and micro 1 (`create_alignment_table_2` + rotate). The masks cover disjoint bytes, so
+    // adding nibble by nibble equals OR-ing them, and it is cheaper. The read leaves pin both
+    // values to those earlier micro-steps. If they ever overlapped, a nibble sum above 15 would
+    // make the leaf fail: it can never produce a wrong value (SCR-007 item 5).
     for _ in 0..8 {
         stack.move_var_sub_n(trace_read.read_1_value, 0);
         stack.move_var_sub_n(trace_read.read_2_value, 0);

@@ -279,6 +279,16 @@ pub fn execute_step(
         ExecutionResult::InstructionNotImplemented(opcode, format!("undecodable: {:?}", e))
     })?;
 
+    // riscv_decode accepts the RV64 shift encodings, where opcode bit 25 is shamt bit 5. RV32
+    // reserves that bit and the script decoder rejects it, so no step with it could be proven
+    // (SCR-007 item 2). Checked before the rd = x0 shortcut.
+    if matches!(instruction, Slli(_) | Srli(_) | Srai(_)) && opcode & (1 << 25) != 0 {
+        return Err(ExecutionResult::InstructionNotImplemented(
+            opcode,
+            format!("RV64 shift amount: {:?}", instruction),
+        ));
+    }
+
     if debug && program.step % 100000000 < 10000 {
         info!(
             "Step: {} PC: 0x{:08x}:{} Opcode: 0x{:08x} Instruction: {:?} ",
