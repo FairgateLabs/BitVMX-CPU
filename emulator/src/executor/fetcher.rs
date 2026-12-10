@@ -89,7 +89,7 @@ pub fn execute_program(
         }
 
         let mut trace = match &fail_config.fail_execute {
-            Some(fe) if fe.step - 1 == program.step => {
+            Some(fe) if fe.step == program.step + 1 => {
                 program.step += 1;
                 program.pc.next_address();
                 Ok(fe.fake_trace.clone())
@@ -275,7 +275,9 @@ pub fn execute_step(
         }
     };
 
-    let instruction = riscv_decode::decode(opcode).unwrap();
+    let instruction = riscv_decode::decode(opcode).map_err(|e| {
+        ExecutionResult::InstructionNotImplemented(opcode, format!("undecodable: {:?}", e))
+    })?;
 
     if debug && program.step % 100000000 < 10000 {
         info!(

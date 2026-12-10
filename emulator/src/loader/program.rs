@@ -139,7 +139,8 @@ impl Registers {
     }
 
     pub fn get_last_register_address(&self) -> u32 {
-        self.base_address + (RISCV32_REGISTERS as u32 * 4 + AUX_REGISTERS as u32 * 4)
+        // address of the last (AUX_2) register, inclusive
+        self.base_address + ((RISCV32_REGISTERS + AUX_REGISTERS - 1) as u32 * 4)
     }
 
     pub fn get(&self, idx: u32) -> u32 {
@@ -498,6 +499,9 @@ impl Program {
         if cfg!(target_endian = "big") {
             panic!("Big endian machine not supported");
         }
+        if !address.is_multiple_of(4) {
+            return Err(ExecutionResult::UnalignedJump(address));
+        }
         let section = self.find_section(address)?;
         if !section.is_code {
             return Err(ExecutionResult::ExecuteFromNonCodeSection);
@@ -806,6 +810,15 @@ pub fn load_elf(fname: &str, show_sections: bool) -> Result<Program, EmulatorErr
     });
 
     program.sanity_check(Some(STACK_BASE_ADDRESS))?;
+    let entry = program.pc.get_address();
+    if !entry.is_multiple_of(4)
+        || !program.find_section(entry).map(|s| s.is_code).unwrap_or(false)
+    {
+        return Err(EmulatorError::CantLoadPorgram(format!(
+            "Invalid entrypoint 0x{:08x}: must be 4-byte aligned and inside a code section",
+            entry
+        )));
+    }
     program.merge_sections();
     program.generate_sections_definitions();
 

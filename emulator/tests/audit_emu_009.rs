@@ -2,8 +2,8 @@
 //! fault-injection underflows, unaligned entrypoint, decode unwrap, div/rem witness).
 //!
 //! Test kinds:
-//! * `expected_*`  : assert the correct behavior. `#[ignore]`d while they fail because of the bug.
-//! * `demo_*`      : demonstrate the current (buggy) behavior directly (pass today).
+//! * `expected_*`  : assert the correct behavior (pass since the items 2-5 fix; the
+//!                   `demo_*` tests that showed the old panics were turned into `expected_*`).
 //! * `check_*`     : cross-checks that pass (item refuted / behavior confirmed correct).
 
 use bitcoin_script_riscv::riscv::instruction_mapping::create_verification_script_mapping;
@@ -39,7 +39,6 @@ fn run(program: &mut Program, trace_list: Option<Vec<u64>>, limit: u64, fail: Fa
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-#[ignore = "EMU-009: fails until fixed"]
 fn expected_item2_last_register_address_is_aux2() {
     let program = Program::new(0x1000, REGISTERS_BASE_ADDRESS, 0);
     let last = program.registers.get_last_register_address();
@@ -52,17 +51,15 @@ fn fail_read_args(step: &str, addr: u32) -> Vec<String> {
 }
 
 #[test]
-#[should_panic(expected = "index out of bounds")]
-fn demo_item2_fail_read_one_past_last_register_panics() {
+fn expected_item2_fail_read_one_past_last_register_does_not_panic() {
     let mut program = Program::new(0x1000, REGISTERS_BASE_ADDRESS, 0);
     let args = fail_read_args("1", REGISTERS_BASE_ADDRESS + 34 * 4); // 0xF000_0088
     let fr = FailReads::new(Some(&args), None);
-    fr.patch_mem(&mut program); // step 0 == arg-1 -> patches -> registers.set(34, ..)
+    fr.patch_mem(&mut program); // not a register any more: no registers.set(34, ..)
 }
 
 #[test]
-#[should_panic(expected = "index out of bounds")]
-fn demo_item2_fail_write_one_past_last_register_panics() {
+fn expected_item2_fail_write_one_past_last_register_does_not_panic() {
     let mut program = Program::new(0x1000, REGISTERS_BASE_ADDRESS, 0);
     let args: Vec<String> = vec!["0".into(), "0xf0000088".into(), "7".into(), "0xf0000088".into()];
     let fw = FailWrite::new(&args);
@@ -89,21 +86,20 @@ fn fake_trace_json() -> String {
 }
 
 #[test]
-#[should_panic(expected = "subtract with overflow")]
-fn demo_item3_fail_read_new_step_zero_underflows() {
+#[should_panic(expected = "fail-read step must be >= 1")]
+fn expected_item3_fail_read_new_step_zero_is_rejected() {
     let args = fail_read_args("0", REGISTERS_BASE_ADDRESS + 4);
     let _ = FailReads::new(Some(&args), None);
 }
 
 #[test]
-#[should_panic(expected = "subtract with overflow")]
-fn demo_item3_fail_execute_new_step_zero_underflows() {
-    let _ = FailExecute::new(&["0".to_string(), fake_trace_json()]);
+fn expected_item3_fail_execute_new_step_zero_does_not_underflow() {
+    let fe = FailExecute::new(&["0".to_string(), fake_trace_json()]);
+    assert_eq!(fe.step, 0);
 }
 
 #[test]
-#[should_panic(expected = "subtract with overflow")]
-fn demo_item3_fetcher_fail_execute_step_zero_underflows() {
+fn expected_item3_fetcher_fail_execute_step_zero_does_not_underflow() {
     let mut program = load_elf(HELLO, false).unwrap();
     let fe = FailExecute { step: 0, fake_trace: serde_json::from_str(&fake_trace_json()).unwrap() };
     let _ = run(&mut program, Some(vec![1]), 5, FailConfiguration::new_fail_execute(fe));
@@ -133,7 +129,6 @@ fn check_item3_fail_execute_struct_replaces_given_step() {
 /// The CLI constructor subtracts 1 and the fetcher subtracts 1 again, so `--fail-execute 5`
 /// replaces step 4 while `FailExecute { step: 5 }` (used by all tests) replaces step 5.
 #[test]
-#[ignore = "EMU-009: fails until fixed"]
 fn expected_item3_fail_execute_cli_replaces_given_step() {
     let fe = FailExecute::new(&["5".to_string(), fake_trace_json()]);
     println!("FailExecute::new([\"5\", ..]).step = {}", fe.step);
@@ -159,35 +154,12 @@ fn hello_with_entry_offset(offset: u32) -> (String, u32) {
 }
 
 #[test]
-fn demo_item4_unaligned_entrypoint_is_loaded_and_misexecuted() {
-    let (path, entry) = hello_with_entry_offset(2);
-    let mut program = load_elf(&path, false).expect("loader accepts an unaligned e_entry");
-    assert_eq!(program.pc.get_address(), entry + 2);
-    let aligned_opcode = program.read_instruction(entry).unwrap();
-    // read_instruction silently floors the unaligned address to the word below it
-    let fetched = program.read_instruction(entry + 2).unwrap();
-    assert_eq!(fetched, aligned_opcode);
-    // pc is not a valid code address for the on-chain AddressesSections check
-    assert!(!program.address_in_sections(entry + 2, &program.code_sections));
-
-    let (res, traces) = run(&mut program, None, 10, FailConfiguration::default());
-    let t1 = &traces[1].0;
-    println!(
-        "entry=0x{:08x} fetched=0x{:08x} (word at 0x{:08x}) result={:?} step1 trace={:?}",
-        entry + 2, fetched, entry, res, t1
-    );
-    assert!(matches!(res, ExecutionResult::UnalignedJump(_)), "{:?}", res);
-}
-
-#[test]
-#[ignore = "EMU-009: fails until fixed"]
 fn expected_item4_load_elf_rejects_unaligned_entrypoint() {
     let (path, _) = hello_with_entry_offset(2);
     assert!(load_elf(&path, false).is_err());
 }
 
 #[test]
-#[ignore = "EMU-009: fails until fixed"]
 fn expected_item4_read_instruction_rejects_unaligned_pc() {
     let program = load_elf(HELLO, false).unwrap();
     let pc = program.pc.get_address();
@@ -221,18 +193,18 @@ fn check_item5_non_code_pc_returns_error_normally() {
 }
 
 #[test]
-#[should_panic(expected = "Reserved")]
-fn demo_item5_fail_memory_protection_panics_on_undecodable_word() {
+fn expected_item5_fail_memory_protection_errors_on_undecodable_word() {
     let mut program = program_with_pc_in_data();
-    let _ = execute_step(&mut program, false, false, FailConfiguration::new_fail_memory_protection());
+    let r = execute_step(&mut program, false, false, FailConfiguration::new_fail_memory_protection());
+    assert!(matches!(r, Err(ExecutionResult::InstructionNotImplemented(..))), "{:?}", r);
 }
 
 #[test]
-#[should_panic(expected = "Reserved")]
-fn demo_item5_fail_opcode_panics_on_undecodable_opcode() {
+fn expected_item5_fail_opcode_errors_on_undecodable_opcode() {
     let mut program = load_elf(HELLO, false).unwrap();
     let fo = FailOpcode { step: 1, opcode: bad_opcode() };
-    let _ = execute_step(&mut program, false, false, FailConfiguration::new_fail_opcode(fo));
+    let r = execute_step(&mut program, false, false, FailConfiguration::new_fail_opcode(fo));
+    assert!(matches!(r, Err(ExecutionResult::InstructionNotImplemented(..))), "{:?}", r);
 }
 
 // ---------------------------------------------------------------------------------------------

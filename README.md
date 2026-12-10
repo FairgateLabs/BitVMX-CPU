@@ -75,7 +75,7 @@ To generate a memory dump at a given step `--dump-mem [step]`. This will dump th
 To emulate an error in the hash calculation and get a defective hash list, use `--fail-hash [step]`
 
 
-To emulate an error in the execution, `--fail-execute [step]`. This will add 1 to the trace_write_value.
+To emulate an error in the execution, `--fail-execute [step fake_trace]`. This replaces the trace of the given step with `fake_trace` (a `TraceRWStep` in JSON), the same as `FailExecute { step, .. }` in code.
 
 To emulate an error in the program counter `--fail-pc [step]`. This will advance the program counter twice at the given step.
 

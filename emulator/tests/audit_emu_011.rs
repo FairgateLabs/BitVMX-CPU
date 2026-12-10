@@ -32,7 +32,7 @@ const ELFS: [&str; 2] = [
 /// bypassing access checks.
 fn word_at(program: &Program, address: u32) -> u32 {
     let base = program.registers.get_base_address();
-    if address >= base && address < program.registers.get_last_register_address() {
+    if address >= base && address <= program.registers.get_last_register_address() {
         // register chunks (see EMU-012) hold the loader's initial register values
         return program.registers.get((address - base) / 4);
     }
