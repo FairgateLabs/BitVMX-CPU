@@ -722,10 +722,15 @@ fn scr006_challenge() -> (ChallengeType, TraceRWStep) {
     let branch = run_instruction(enc_b(8, 0, 0, 1), &[], &[]).remove(0); // bne x0, x0 (not taken)
     assert_eq!(branch.trace_step.write_1.address, 0);
     assert_eq!(branch.mem_witness.write(), MemoryAccessType::Unused);
-    // conflict step: an honest addi, read_2 is unused (default: address 0, value 0, last_step 0)
+    // conflict step: an honest addi, read_2 is unused (default: address 0, value 0,
+    // last_step LAST_STEP_INIT since EMU-003; it was 0 before). The attack works either way:
+    // the read_value leaf also accepts read_step == LAST_STEP_INIT.
     let addi = run_instruction(enc_i(5, 2, 0, 1, 0x13), &[(2, 10)], &[]).remove(0);
     assert_eq!(addi.mem_witness.read_2(), MemoryAccessType::Unused);
-    assert_eq!((addi.read_2.address, addi.read_2.value, addi.read_2.last_step), (0, 0, 0));
+    assert_eq!(
+        (addi.read_2.address, addi.read_2.value, addi.read_2.last_step),
+        (0, 0, LAST_STEP_INIT)
+    );
 
     let prover_hash = [0x42u8; 20]; // honest prover hash h_2 (any value)
     let next = step_hash(&prover_hash, &branch.trace_step); // honest h_3

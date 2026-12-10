@@ -264,15 +264,29 @@ fn emu_003_verifier_wins_against_read_last_step_zero() {
     assert!(ok, "the verifier's challenge must be accepted on-chain");
 }
 
-/// Demonstration (passes while the bug exists, debug builds only): the verifier panics with an
-/// arithmetic underflow in `verifier_choose_challenge` (`step_to_challenge - 1` with
-/// `step_to_challenge == 0`).
+/// Regression: before the fix the verifier panicked with an arithmetic underflow in
+/// `verifier_choose_challenge` (`step_to_challenge - 1` with `step_to_challenge == 0`) in debug
+/// builds, and wrapped to `u64::MAX` in release. Now it returns an error. A read `last_step` of 0
+/// can't be published anyway: the client's EXECUTE leaves reject it.
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "overflow checks are only on in debug builds")]
-#[should_panic(expected = "attempt to subtract with overflow")]
-fn emu_003_demo_verifier_underflows_on_read_last_step_zero() {
+fn emu_003_verifier_does_not_underflow_on_read_last_step_zero() {
     let s = run_until_choose_challenge("demo-panic", 0);
-    let _ = choose(&s);
+    let result = verifier_choose_challenge(
+        PDF,
+        &s.verifier_path,
+        &s.verifier_path,
+        s.final_trace.clone(),
+        &s.step_hash,
+        &s.next_hash,
+        ForceChallenge::No,
+        None,
+        true,
+    );
+    let err = result.expect_err("a read last_step of 0 must be rejected");
+    assert!(
+        format!("{err:?}").contains("read value challenge with last_step 0"),
+        "unexpected error: {err:?}"
+    );
 }
 
 /// Demonstration (passes while the gap exists): no existing on-chain challenge script accepts
