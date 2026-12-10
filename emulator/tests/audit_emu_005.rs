@@ -12,14 +12,14 @@
 //!   requested step <= H, which is != `h_H` when H is not requested).
 //! * `emu005_verifier_conflict_step_decision_independent_of_padding` (PASSES).
 //! * `emu005_verifier_read_value_decision_independent_of_padding` (BUG test,
-//!   ignored until fixed).
+//!   passes since the EMU-010 fix).
 //! * `emu005_honest_prover_never_resigns_padded_hash` (PASSES): for final
 //!   selections `s >= H` the honest prover answers `ChallengeStep`, for `s < H` it
 //!   re-signs the exact `h_s`, `h_{s+1}`.
 //! * `emu005_related_read_value_prover_honest_in_second_search` (PASSES, baseline).
 //! * `emu005_related_read_value_consistent_cheating_prover_loses` (BUG test,
-//!   ignored until fixed): a prover that keeps its lie in the 2nd search gets the
-//!   verifier to `ChallengeType::No`.
+//!   passes since the EMU-010 fix): a prover that keeps its lie in the 2nd search used to
+//!   get the verifier to `ChallengeType::No`; now it loses.
 
 use std::path::PathBuf;
 
