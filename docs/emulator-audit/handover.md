@@ -1,6 +1,6 @@
 # Emulator / DRP audit: handover
 
-State as of 2026-12-10. Every EMU ticket (EMU-001 to EMU-014) is fixed or closed on the `claudeaudit` branches of `BitVMX-CPU` and `rust-bitvmx-client`. Of the script-audit findings (`docs/script-audit/`), SCR-001, 002, 003 and 005 are fixed in `BitVMX-CPU` (`c2a3f28`) and SCR-004 in the client (`a3d0e61`); SCR-006 and SCR-007 are open.
+State as of 2026-12-10. Every EMU ticket (EMU-001 to EMU-014) is fixed or closed on the `claudeaudit` branches of `BitVMX-CPU` and `rust-bitvmx-client`. Of the script-audit findings (`docs/script-audit/`), SCR-001, 002, 003 and 005 are fixed in `BitVMX-CPU` (`c2a3f28`), SCR-004 in the client (`a3d0e61`) and SCR-006 in both (CPU `6736dd3`, client `ce5ea91`); SCR-007 is open.
 
 History: until 2026-10-05 the fixes only existed as diffs in the tickets and in [`patches/`](patches/). They have since been applied as the commits listed below, some with a different design from the patch (EMU-003). The diffs in `patches/` and the status column of README section 8 are therefore out of date.
 
@@ -59,4 +59,4 @@ History: until 2026-10-05 the fixes only existed as diffs in the tickets and in 
 * EMU-011: the external report counts about 950 code chunks for `zkverifier-new-mul.elf`, but we count 1773. Check which ELF build the report used.
 * EMU-001's consequence in the client (no EXECUTE tx, because opcode 0 doesn't decode) was found by reading the code, not by running it.
 * EMU-014 has no end-to-end test. The closest one would force an `initialized` challenge on a program whose `.rodata` has a multiple of 4 words (`audit_emu_014_challenge_leaf_starts.rs` builds such a copy of `add-test.elf`).
-* Script audit: see `docs/script-audit/README.md`. SCR-001 to SCR-005 are fixed (CPU `c2a3f28`, client `a3d0e61`); SCR-006 (fix not validated) and SCR-007 are open.
+* Script audit: see `docs/script-audit/README.md`. SCR-001 to SCR-006 are fixed (CPU `c2a3f28`, `6736dd3`; client `a3d0e61`, `ce5ea91`); SCR-007 is open.

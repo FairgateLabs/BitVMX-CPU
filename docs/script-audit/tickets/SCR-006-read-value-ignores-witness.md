@@ -1,12 +1,12 @@
 # SCR-006: The `read_value` leaf ignores the memory witness: an unused read "conflicts" with any step that doesn't write
 
-* **Status:** Confirmed (executed with `execute_challenge`, the emulator's model of the leaf, on honest emulator traces). Fix proposed, **not validated**.
+* **Status:** Fixed (every read challenge leaf is gated on the prover's memory witness) in CPU `6736dd3` and client `ce5ea91` (`claudeaudit`). Confirmed before the fix with `execute_challenge`, the emulator's model of the leaf, on honest emulator traces.
 * **Severity:** Critical. A malicious verifier wins against an honest prover in practically every program.
   * It only needs one disputed step with an unused read, such as `addi`, `jal`, `lui`, a branch or a store micro.
   * And one earlier step without a write (any branch, `j`, `ret` or `nop`).
 * **Area:**
-  * `bitcoin-script-riscv/src/riscv/challenges.rs:513-586` (`read_value_challenge`).
-  * Client `dispute/challenge.rs:129-145` (`READ_VALUE_CHALLENGE`): the leaf gets no `prover_mem_witness`.
+  * `bitcoin-script-riscv/src/riscv/challenges.rs:513-586` (`read_value_challenge`, before the fix).
+  * Client `dispute/challenge.rs:129-145` (`READ_VALUE_CHALLENGE`): the leaf got no `prover_mem_witness`.
   * Emulator: unused reads are `TraceRead::default()` = `(address 0, value 0, last_step 0)`. Steps without a write have `TraceWrite::default()` = `(address 0, value 0)`.
 
 ## Bug
@@ -39,56 +39,47 @@ The other read leaves have the same blind spot: `initialized`, `uninitialized`, 
 
 ## Test
 
-File: `emulator/tests/audit_scr.rs`. The conflict step is an honest `addi x1, x2, 5`, whose read_2 is unused. The write step is an honest `bne x0, x0` (not taken, no write). Both traces come from the emulator.
+The attack: the conflict step is an honest `addi x1, x2, 5`, whose read_2 is unused. The write step is an honest `bne x0, x0` (not taken, no write). Both traces come from the emulator.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr006_demo_verifier_wins_read_value_on_unused_read` | `execute_challenge(ReadValue { read_selector: 2, .. })` on honest data | returns `true` (verifier wins; shows the bug) |
-| `scr006_read_value_rejects_unused_read` | expected behaviour | **fails**, `#[ignore = "SCR-006: fails until fixed"]` |
+Before the fix, `scr006_demo_verifier_wins_read_value_on_unused_read` (`emulator/tests/audit_scr.rs`) showed that `execute_challenge(ReadValue { read_selector: 2, .. })` returned `true` on this honest data: the verifier won. It was deleted with the fix.
 
-## Proposed fix (preferred; not validated)
+| Test | Where | Kind | Before the fix | After |
+|---|---|---|---|---|
+| `scr006_read_value_rejects_unused_read` | `emulator/tests/audit_scr.rs` | the attack above through `execute_challenge`, with the honest witness (no longer `#[ignore]`) | **fails** | passes |
+| `scr006_read_value_witness_is_what_rejects` | same | control: the same data with a witness that marks read_2 as used wins | (new) | passes |
+| `test_read_challenges_reject_unused_read` | `bitcoin-script-riscv` unit test in `challenges.rs` | `input`, `rom` (const input), `initialized`, `uninitialized`, `future_read` and `read_value`: each case wins with the read used and loses with the same read unused; the other read being unused doesn't matter | **fails** | passes |
+| `scr006_read_value_leaf_rejects_unused_read` | client `tests/audit_scr_006_read_value_unused_read.rs` | the real `read_value` leaf from `challenge_scripts`, with real Schnorr and Winternitz signatures, on two honest `add-test.elf` steps (step 23 has an unused read_2, step 22 doesn't write) | **fails** | passes |
+| `scr006_read_value_leaf_witness_is_what_rejects` | same | control: the same leaf and data with read_2 marked as used wins | (new) | passes |
 
-Gate every read-based leaf on the prover's memory witness. The witness is Winternitz-signed in the trace, and every EXECUTE leaf checks it as a full byte, so it is reliable.
+"Before the fix" means with the gate turned off: the leaf takes the witness but ignores it, which is the old leaf plus one unused variable.
 
-1. Client `challenge.rs`: add `("prover_mem_witness", 1)` to `READ_VALUE_CHALLENGE`. For defence in depth, also add it to `INITIALIZED_CHALLENGE`, `UNINITIALIZED_CHALLENGE`, `FUTURE_READ_CHALLENGE`, `INPUT_CHALLENGE` and `ROM_CHALLENGE`.
-2. `challenges.rs`: after `get_selected_vars` (or, for `input`/`rom`, per read), assert that the selected read's access type is not `Unused`:
-   * read_1: `mem_witness` nibble 0, low 2 bits (`load_lower_half_nibble_table`);
-   * read_2: nibble 1, high 2 bits (`load_upper_half_nibble_table`), the same layout as `addresses_sections_challenge`.
+## Fix (the preferred fix from the ticket)
 
-```rust
-// mem_witness = read_1 << 4 | read_2 << 2 | write   (MemoryAccessType::Unused = 2)
-fn assert_selected_read_is_used(stack: &mut StackTracker, mem_witness: StackVariable, read_selector: StackVariable) {
-    let lower = load_lower_half_nibble_table(stack);
-    let upper = load_upper_half_nibble_table(stack);
-    stack.copy_var_sub_n(mem_witness, 0);
-    stack.get_value_from_table(lower, None);          // read_1 type
-    stack.copy_var_sub_n(mem_witness, 1);
-    stack.get_value_from_table(upper, None);          // read_2 type
-    stack.copy_var(read_selector);
-    stack.number(1);
-    stack.op_equal();
-    stack.custom(script!{ OP_IF OP_DROP OP_ELSE OP_NIP OP_ENDIF }.compile(), 3, true, 0, "selected_type");
-    stack.number(MemoryAccessType::Unused as u32);
-    stack.op_equal();
-    stack.op_not();
-    stack.op_verify();
-    stack.drop(upper); stack.drop(lower);  // (adjust to the actual stack order)
-}
-```
+Every read challenge leaf takes the prover's memory witness as its **last** variable and only applies to a read the witness marks as used. The witness is Winternitz-signed in the trace and every EXECUTE leaf checks it as a full byte, so the verifier can't choose it.
 
-3. `execute_challenge` / `ChallengeType::ReadValue` (emulator model): push `prover_trace.mem_witness` too. Make the emulator's `verifier_choose_challenge` never select an unused read; it doesn't today, but assert it.
+CPU (`6736dd3`):
+* `script_utils.rs`:
+  * `read_is_used(stack, table, nibble, witness)`: pushes 1 if the read's access type is not `Unused` (`mem_witness = read_1 << 4 | read_2 << 2 | write`: read_1 is nibble 0 with the lower half nibble table, read_2 is nibble 1 with the upper half nibble table, the same layout as `addresses_sections_challenge`).
+  * `verify_selected_read_used(stack, witness, read_selector)`: fails unless the read picked by the selector (1 = read_1, anything else = read_2, as in `get_selected_vars`) is used.
+* `challenges.rs`:
+  * `initialized`, `uninitialized`, `future_read` and `read_value` call `verify_selected_read_used` before `get_selected_vars`, then drop the witness.
+  * `input` and `rom` (used by the client for constant input words) have no selector: `reads_used_to_altstack` computes both flags, and each read's condition is ANDed with its flag.
+  * `execute_challenge` pushes `prover_mem_witness` for these challenges.
+* `definitions/src/challenge.rs`: `InputData`, `InitializedData`, `UninitializedData`, `FutureRead` and `ReadValue` carry `prover_mem_witness: MemoryWitness`.
+* `emulator/src/decision/challenge.rs`: fills `prover_mem_witness` from the trace, and only picks a future read on a used read (the value conflicts already were gated on used reads).
 
-A CPU-only alternative that changes no leaf variables: make an honest unused read impossible to match.
+Client (`ce5ea91`): `("prover_mem_witness", 1)` appended to `INPUT_CHALLENGE`, `INITIALIZED_CHALLENGE`, `UNINITIALIZED_CHALLENGE`, `FUTURE_READ_CHALLENGE` and `READ_VALUE_CHALLENGE`, and to the `get_challenge_leaf` patterns. The verifier already has the prover's signature of `prover_mem_witness` from the execute transaction (`addresses_sections` uses it), so the challenge transactions need nothing else. The EMU-013 input leaf test signs the witness too.
 
-* Example: emit unused reads as `(0xFFFF_FFFC, 0, LAST_STEP_INIT)`. That address is never written, because no section contains it.
-* Reads are not hashed, but this needs care:
-  * `op_load_micro_3` asserts `read_2 == (0, 0)`;
-  * `addresses_sections_challenge` checks the alignment of unused reads too;
-  * the "unused values are don't-care" weakness stays.
+Not done: the ticket also proposed an assert that the emulator never selects an unused read. It isn't there, because tests that force a challenge can select one; the leaf now rejects it on-chain.
 
-We recommend the witness gate.
+Not chosen: the CPU-only alternative (commit unused reads as an address that is never written, e.g. `0xFFFF_FFFC`). It changes no leaf variables, but it needs care in `op_load_micro_3` and `addresses_sections_challenge`, and keeps the "unused values are don't-care" weakness.
+
+Validation:
+* all CPU workspace tests pass (`cargo test --release --workspace`), including the 138 `bitcoin-script-riscv` unit tests and the EMU audit tests (`audit_emu_002/003/006/012` construct these challenges and now pass the witness);
+* client: the EMU-013, EMU-014, SCR-004 and SCR-006 leaf tests and the dispute unit tests pass;
+* client end-to-end (`tests/independent.rs`, regtest): the 12 read challenge tests pass, each with the expected winner on-chain: `challenge_{input,const_input_byte_order,initialized,uninitialized,future_read,read_value}_{prover,verifier}`.
 
 ## Risks / notes
 
-* The preferred fix changes the read-challenge leaves (one more Winternitz variable). Roll it out with the other leaf changes.
+* The fix changes the read-challenge leaves (one more Winternitz variable). Roll it out with the other leaf changes.
 * Keep the invariant in mind for future leaves: **a challenge leaf over a trace field must check that the field is meaningful for that step.** For reads, use the memory witness. For writes, the write witness. `addresses_sections` already gates its section checks on the witness, but not the alignment check (harmless today; see SCR-007).
