@@ -3,8 +3,8 @@
 //!
 //! See docs/emulator-audit/tickets/EMU-001-checkpoint-step-default-trace.md
 //!
-//! All tests here assert the *expected* (correct) behaviour. The ones that fail
-//! because of the bug are marked `#[ignore = "EMU-001: fails until fixed"]`.
+//! All tests here assert the *expected* (correct) behaviour. They pass since the
+//! EMU-001 fix; the slow one stays ignored (run it with `--include-ignored`).
 
 use std::path::PathBuf;
 
@@ -75,7 +75,6 @@ fn is_default_trace(t: &TraceRWStep) -> bool {
 /// an empty/default trace (it should either return the real trace of that step,
 /// or fail). With the bug it returns `Ok(TraceRWStep::default())`.
 #[test]
-#[ignore = "EMU-001: fails until fixed"]
 fn emu_001_get_trace_step_on_fake_checkpoint_boundary_is_not_default() {
     let dir = temp_dir("fake");
     let yaml = write_program(&dir, &std::fs::read(HELLO_ELF).unwrap(), 4 * CHECKPOINT_SIZE);
@@ -121,7 +120,7 @@ fn emu_001_get_trace_step_on_fake_checkpoint_boundary_is_not_default() {
 /// C-1, C, C+1 (C = CHECKPOINT_SIZE) and writes the real `checkpoint.C.json`,
 /// exactly as `get_execution_result` would. Then the protocol helpers are queried.
 #[test]
-#[ignore = "EMU-001: fails until fixed (also slow: ~50M steps)"]
+#[ignore = "slow: ~50M steps"]
 fn emu_001_get_trace_step_at_checkpoint_size_matches_real_trace() {
     let c = CHECKPOINT_SIZE;
     let dir = temp_dir("real");
