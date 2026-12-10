@@ -2091,7 +2091,7 @@ mod tests {
         // signed division by 0
         test_division_aux(100, 0, -1, 100, true);
         // unsigned division by 0
-        test_division_aux(00, 0, u32::MAX as i32, 100, false);
+        test_division_aux(100, 0, u32::MAX as i32, 100, false);
         // overflow
         test_division_aux(i32::MIN, -1, i32::MIN, 0, true);
 
