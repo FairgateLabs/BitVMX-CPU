@@ -5,7 +5,7 @@ use riscv_decode::Instruction::{self, *};
 use crate::riscv::{decoder::decode_i_type, operations::*, script_utils::*};
 
 use super::{
-    instructions::{validate_register_address, verify_memory_witness},
+    instructions::{validate_register_address, verify_memory_witness, verify_rd_not_zero},
     memory_alignment::*,
     trace::{STraceRead, STraceStep},
 };
@@ -386,6 +386,8 @@ pub fn op_load_micro_2(
     stack.equals(trace_read.micro, true, expected_micro, true);
 
     move_and_drop(stack, rs1);
+    // rd == x0 ends the misaligned load at micro 2 (nop leaf)
+    verify_rd_not_zero(stack, rd);
     move_and_drop(stack, rd);
     move_and_drop(stack, imm);
     move_and_drop(stack, bit_extension);
@@ -442,6 +444,7 @@ pub fn op_load_micro_3(
         decode_i_type(stack, &tables, trace_read.opcode, func3, 0x3, None);
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::rur());
+    verify_rd_not_zero(stack, rd);
     stack.to_altstack(); // save rd
     stack.drop(rs1);
     stack.drop(bit_extension);

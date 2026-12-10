@@ -1,6 +1,6 @@
 # SCR-002: Instruction leaves accept `rd = x0`, so a `nop` can also be proven as "write x0"
 
-* **Status:** Confirmed (executed against the real mapping scripts). Fix proposed and validated, not applied.
+* **Status:** Fixed (`verify_rd_not_zero` in the ALU, `lui`/`auipc` and load micro 2/3 leaves), not committed yet. Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. A lying prover can fork its hash chain on any `nop` (`addi x0, x0, 0`) and prove that step. `nop`s appear in practically every compiled program, as alignment padding and in compiler output.
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs`: `op_arithmetic_imm` (`:415`), `op_arithmetic` (`:501`) and `op_upper` (`:703`) compute `write_add = base + rd` without checking `rd != 0`.
@@ -38,12 +38,14 @@ A `nop` with value 0 written to x0 is enough: the step only has to *differ*, not
 
 File: `emulator/tests/audit_scr.rs`.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr002_demo_instruction_leaves_accept_write_to_x0` | `nop` (through `addi`), `lui x0`, `add x0`, misaligned `lw x0` at micro 2 (through `lw_2`): honest and forged steps are both accepted, with different hashes | passes (shows the bug) |
-| `scr002_instruction_leaves_reject_rd0_write` | expected behaviour for all four cases | **fails**, `#[ignore = "SCR-002: fails until fixed"]` |
+Before the fix, `scr002_demo_instruction_leaves_accept_write_to_x0` showed that, for `nop` (through `addi`), `lui x0`, `add x0` and misaligned `lw x0` at micro 2 (through `lw_2`), the honest and the forged step were both accepted, with different hashes. It was deleted with the fix.
 
-## Proposed fix (validated together with SCR-001 and SCR-003)
+| Test | Kind | Before the fix | After |
+|---|---|---|---|
+| `scr002_instruction_leaves_reject_rd0_write` | the honest step is accepted and the "write x0" step is rejected, for all four cases | **fails** | passes |
+| `scr001_nop_leaf_accepts_every_nop_encoding` | regression: every `rd == x0` encoding is still accepted by the `nop` leaf | passes | passes |
+
+## Fix (applied together with SCR-001 and SCR-003)
 
 Add `verify_rd_not_zero(stack, rd)` right after decoding in:
 * `op_arithmetic_imm`, `op_arithmetic` and `op_upper`;
@@ -62,7 +64,7 @@ pub fn verify_rd_not_zero(stack: &mut StackTracker, rd: StackVariable) {
 }
 ```
 
-The full diff is in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The validation is described in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md).
+Applied from [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff) (also in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003)). The validation is described in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
 
 ## Risks / notes
 

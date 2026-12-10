@@ -1,6 +1,6 @@
 # SCR-001: The `nop` leaf (and the `ecall` leaf's non-halt branch) never checks the opcode
 
-* **Status:** Confirmed (executed against the real mapping scripts). Fix proposed and validated, not applied.
+* **Status:** Fixed (`verify_nop_opcode` in the `nop` leaf, `op_ecall_continue` in the `ecall` leaf), not committed yet. Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. A lying prover can prove **any** instruction as "no write, pc + 4". It wins every dispute.
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs:57-80` (`op_nop`): it verifies `mem_witness == default`, then `move_and_drop(opcode)`.
@@ -64,19 +64,19 @@ The same reasoning applies to SCR-002, SCR-003, SCR-004 and SCR-005: in all of t
 
 File: `emulator/tests/audit_scr.rs`.
 
-`scr001_demo_opcode_challenge_cannot_catch_it` runs `execute_challenge(Opcode)` (with the real code chunk) against each forged step: the verifier doesn't win. (Before the EMU-014 fix it also ran `execute_challenge(RomData)`, which didn't win either; that challenge type no longer exists.) Its control case: a prover that fakes the opcode (`nop` in place of `add`) is accepted by the `nop` leaf, but the `opcode` challenge wins.
+Before the fix, two demo tests showed the bug. The forged "nop" traces of `add`, taken `beq`/`bne`, `jal x0`, `sw` and `lui` were accepted by the `nop` leaf and by the `ecall` leaf, with hashes different from the honest step. A third demo showed that `execute_challenge(Opcode)` can't win against them, because the opcode is the real one. The demos were deleted with the fix.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr001_demo_nop_leaf_accepts_any_instruction_as_nop` | `add`, taken `beq`/`bne`, `jal x0`, `sw`, `lui`: the honest trace is accepted by its own leaf and the forged "nop" trace by the `nop` leaf. The two hashes differ. | passes (shows the bug) |
-| `scr001_demo_ecall_leaf_accepts_any_instruction_as_nop` | the same forged traces through the `ecall` leaf | passes (shows the bug) |
-| `scr001_nop_and_ecall_leaves_reject_other_opcodes` | expected behaviour | **fails**, `#[ignore = "SCR-001: fails until fixed"]` |
+| Test | Kind | Before the fix | After |
+|---|---|---|---|
+| `scr001_nop_and_ecall_leaves_reject_other_opcodes` | the honest trace of each case is accepted; the forged "nop" trace is rejected by the `nop` and `ecall` leaves | **fails** | passes |
+| `scr001_nop_leaf_accepts_every_nop_encoding` | regression: `addi x0`, `xori x0`, `div x0`, `lui x0`, `auipc x0`, `fence`, `ebreak`, misaligned `lw x0` at micro 2 all map to `nop` and are accepted | passes | passes |
+| `check_faked_opcode_caught_by_opcode_challenge` | regression: a faked opcode (`nop` where the ROM has `add`) is accepted by the `nop` leaf, and the `opcode` challenge wins | passes | passes |
 
 ```
 cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignored scr001
 ```
 
-## Proposed fix (validated together with SCR-002 and SCR-003)
+## Fix (applied together with SCR-002 and SCR-003)
 
 1. **`op_nop` checks the opcode class** with a new `verify_nop_opcode`. It accepts exactly the encodings the emulator runs as a nop:
    * `rd == x0` with major opcode `0x13`, `0x33`, `0x37` or `0x17`, at micro 0;
@@ -87,7 +87,7 @@ cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignor
    It does **not** accept `ecall` (`0x00000073`): an ecall must go through the `ecall` leaf.
 2. **The `ecall` leaf's non-halt branch checks `opcode == 0x73`** and reads a7 (see [SCR-003](SCR-003-ecall-halt-skippable.md)).
 
-The full diff (the SCR-001, SCR-002 and SCR-003 parts) is in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The SCR-001 part:
+Applied from [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff); the full diff is also in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The SCR-001 part:
 
 ```rust
 pub fn verify_nop_opcode(stack: &mut StackTracker, trace_read: &STraceRead) {
@@ -134,12 +134,14 @@ pub fn op_nop(stack: &mut StackTracker, trace_read: &STraceRead) -> STraceStep {
     ...
 ```
 
-Validation (scratch patch, reverted afterwards):
-* `scr001_*`, `scr002_*` and `scr003_*`: the expected-behaviour tests pass, and every demo now fails.
+Validation of the applied fix (SCR-001, 002, 003 and 005 together):
+* The `scr001_*`, `scr002_*`, `scr003_*` and `scr005_*` expected-behaviour tests pass. With the source fixes reverted and the new tests kept, the five expected-behaviour tests fail and the regression checks still pass.
 * Honest traces are still accepted:
-  * `fuzz_honest_traces_accepted_and_mutations_rejected` with `AUDIT_SCR_FUZZ=200` (10,457 traces);
+  * `fuzz_honest_traces_accepted_and_mutations_rejected` with `AUDIT_SCR_FUZZ=1500`: 78,040 traces, 0 failures;
   * `check_ecall_fence_ebreak_honest_traces_accepted` (`nop`, `fence`, `ebreak`, halt, putchar and unknown syscalls).
-* All `bitcoin-script-riscv` unit tests pass (137), as does the full `emulator` test suite.
+* The full `emulator` test suite passes.
+* All 137 `bitcoin-script-riscv` unit tests pass (after restoring the `test_division` dividend that commit `9eae409` had turned from `100` into `00`).
+* Client: the dispute unit tests and the EMU-013, EMU-014 and SCR-004 leaf tests pass on top of these CPU changes.
 
 ## Risks / notes
 

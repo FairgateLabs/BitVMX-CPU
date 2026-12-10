@@ -46,8 +46,8 @@ mem_witness(2) read_1_add(8) read_1_value(8) read_2_add(8) read_2_value(8) read_
 | `sb` | `sb_0..3` | `op_store_micro_0..3` | |
 | `sh`, `sw` | `<name>_0..7` | `op_store_micro_0..3` (micro 4..7 = second word) | |
 | OP-IMM, OP (incl. M), `lui`, `auipc` | name, or `nop` if `rd == 0` | `op_arithmetic_imm`, `op_arithmetic`, `op_upper` | |
-| `fence`, `ebreak` | `nop` | `op_nop` | |
-| `ecall` | `ecall` | `op_ecall` | halt branch iff `read_1_value == 93` |
+| `fence`, `ebreak` | `nop` | `op_nop` | `op_nop` accepts only these encodings (SCR-001 fix) |
+| `ecall` | `ecall` | `op_ecall` | halt branch iff `read_1_value == 93`; both branches bind `read_1` to a7 (SCR-003 fix) |
 | anything else | `get_key_*` **panics** | | |
 
 ## 3. Invariants the scripts must satisfy
@@ -77,11 +77,11 @@ mem_witness(2) read_1_add(8) read_1_value(8) read_2_add(8) read_2_value(8) read_
 
 | Ticket | Summary | Who wins | Verdict | Severity |
 |---|---|---|---|---|
-| [SCR-001](tickets/SCR-001-nop-leaf-no-opcode-check.md) | The `nop` leaf, and the `ecall` leaf's non-halt branch, never check the opcode: **any** instruction can be proven as "no write, pc+4". | Lying prover | Confirmed; fix validated | Critical |
-| [SCR-002](tickets/SCR-002-rd-zero-write-x0.md) | ALU, `lui`/`auipc` and `lw_2`/`lw_3` leaves accept `rd = x0`. A `nop` (`addi x0,x0,0`) can be proven both as a nop and as "write x0". | Lying prover | Confirmed; fix validated | Critical |
-| [SCR-003](tickets/SCR-003-ecall-halt-skippable.md) | `ecall` picks halt or nop from `read_1_value`, which the nop branch never binds to a7 (the prover can report a true read of another register). A real halt (e.g. `exit(1)`) can be proven as "continue at pc+4". | Lying prover | Confirmed; fix validated (script + emulator) | Critical |
-| [SCR-004](tickets/SCR-004-write-micro-high-nibble.md) | The client strip script drops the high nibble of `prover_write_micro` without checking it. That nibble is hashed, so a prover can fork its hash chain on any step. | Lying prover | Confirmed on the real leaf with real WOTS signatures; fix validated | Critical |
-| [SCR-005](tickets/SCR-005-divu-remu-wraparound.md) | `divu`/`remu`: `div_check` subtracts mod 2^32. When `divisor > 2^31 + dividend/2`, the result `q=1`, `r=dividend-divisor` is accepted. | Lying prover | Confirmed; fix validated | High |
+| [SCR-001](tickets/SCR-001-nop-leaf-no-opcode-check.md) | The `nop` leaf, and the `ecall` leaf's non-halt branch, never check the opcode: **any** instruction can be proven as "no write, pc+4". | Lying prover | **Fixed** (CPU, not committed yet) | Critical |
+| [SCR-002](tickets/SCR-002-rd-zero-write-x0.md) | ALU, `lui`/`auipc` and `lw_2`/`lw_3` leaves accept `rd = x0`. A `nop` (`addi x0,x0,0`) can be proven both as a nop and as "write x0". | Lying prover | **Fixed** (CPU, not committed yet) | Critical |
+| [SCR-003](tickets/SCR-003-ecall-halt-skippable.md) | `ecall` picks halt or nop from `read_1_value`, which the nop branch never binds to a7 (the prover can report a true read of another register). A real halt (e.g. `exit(1)`) can be proven as "continue at pc+4". | Lying prover | **Fixed** (script + emulator, not committed yet) | Critical |
+| [SCR-004](tickets/SCR-004-write-micro-high-nibble.md) | The client strip script drops the high nibble of `prover_write_micro` without checking it. That nibble is hashed, so a prover can fork its hash chain on any step. | Lying prover | **Fixed** (client, not committed yet) | Critical |
+| [SCR-005](tickets/SCR-005-divu-remu-wraparound.md) | `divu`/`remu`: `div_check` subtracts mod 2^32. When `divisor > 2^31 + dividend/2`, the result `q=1`, `r=dividend-divisor` is accepted. | Lying prover | **Fixed** (CPU, not committed yet) | High |
 | [SCR-006](tickets/SCR-006-read-value-ignores-witness.md) | `read_value` (and the other read leaves) ignore `mem_witness`. An unused read (`0, 0, last_step 0`) "conflicts" with any step that does not write (write address 0). | Malicious verifier | Confirmed; fix proposed (not validated) | Critical |
 | [SCR-007](tickets/SCR-007-minor-issues.md) | Minor: panics in `get_key_*`, RV64 shift encodings, unchecked micro/selection nibbles, halt rules, the store `ADD`, the TODOs. | | Mixed | Low / Info |
 
@@ -90,26 +90,28 @@ Severity rule (same as the EMU audit): if a party can win a dispute it should lo
 ## 6. Tests
 
 * CPU: `emulator/tests/audit_scr.rs`
-  * `fuzz_*`, `check_*`: regressions; they pass now and must keep passing.
-  * `scrNNN_demo_*`: show the bug; they pass now. Delete them when the fix lands.
-  * `#[ignore = "SCR-0NN: fails until fixed"]`: the expected behaviour.
+  * `fuzz_*`, `check_*`: regressions; they must keep passing.
+  * `scrNNN_*`: the fixed behaviour of SCR-001, 002, 003 and 005. Each fails on the code before its fix. Their `scrNNN_demo_*` tests were deleted with the fixes.
+  * `scr004_demo_*`: shows why the client must check the micro's high nibble (the fix is in the client); it keeps passing.
+  * `scr006_demo_*` and `#[ignore = "SCR-006: fails until fixed"]`: SCR-006 is not fixed.
 
   ```
   cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignored
   AUDIT_SCR_FUZZ=1500 cargo test --release -p emulator --test audit_scr -- --nocapture fuzz_honest   # long fuzz (~80 s)
   ```
 
-* Client: `rust-bitvmx-client/tests/audit_scr_004_write_micro_nibble.rs`. It rebuilds the real EXECUTE leaf and runs it with real Winternitz signatures.
+* Client: `rust-bitvmx-client/tests/audit_scr_004_write_micro_nibble.rs`. It builds the real EXECUTE leaf of real `add-test.elf` steps with the client's own code and runs it with real Schnorr and Winternitz signatures.
 
   ```
-  cargo test --release --test audit_scr_004_write_micro_nibble -- --nocapture --include-ignored
+  cargo test --release --test audit_scr_004_write_micro_nibble -- --nocapture
   ```
 
 ## 7. Rollout notes
 
-* Validated patches: [`patches/SCR-001-002-003.diff`](patches/SCR-001-002-003.diff) and [`patches/SCR-005.diff`](patches/SCR-005.diff) apply with `git apply` from `BitVMX-CPU/`. The SCR-004 fix is a client change; the diff is in its ticket.
+* Applied: [`patches/SCR-001-002-003.diff`](patches/SCR-001-002-003.diff) and [`patches/SCR-005.diff`](patches/SCR-005.diff) were applied as is in `BitVMX-CPU`; the SCR-004 fix (diff in its ticket) in `rust-bitvmx-client`. Not committed yet.
 
 * Every fix except SCR-006's CPU-only alternative changes the dispute taproot leaves. Ship them in the same coordinated version bump as EMU-011/012/013/014 and EMU-003. Existing dispute setups become incompatible.
 * SCR-003 also changes the emulator trace of non-halt `ecall` steps: `read_1` becomes the a7 register read. Reads are not hashed, so hashes, checkpoints and n-ary searches don't change. Prover and verifier must still run the same emulator version.
 * The SCR-001/002/003 fix keeps the mapping keys unchanged, so the client's leaf indexing does not move. SCR-006's preferred fix adds `prover_mem_witness` to the read-challenge leaves (client `challenge.rs`).
-* After all fixes, re-run the fuzzer with a large `AUDIT_SCR_FUZZ`, plus the full `emulator` and `bitcoin-script-riscv` suites.
+* After the SCR-001/002/003/005 fixes: the fuzzer with `AUDIT_SCR_FUZZ=1500` (78,040 honest traces, 0 failures) and the full `emulator` suite pass. All 137 `bitcoin-script-riscv` unit tests pass (after restoring the `test_division` dividend that commit `9eae409` had turned from `100` into `00`). Re-run the fuzzer after SCR-006.
+* The client's end-to-end dispute tests (`tests/independent.rs`) were not re-run on top of these fixes.

@@ -1,6 +1,6 @@
 # SCR-005: `divu` / `remu` accept a wrong result when the divisor is greater than 2^31 + dividend / 2
 
-* **Status:** Confirmed (executed against the real mapping scripts and the direct scripts). Fix proposed and validated, not applied.
+* **Status:** Fixed (`div_check` asserts `divisor * quotient <= dividend`), not committed yet. Confirmed before the fix against the real mapping scripts and the direct scripts.
 * **Severity:** High. A lying prover can prove a wrong `divu`/`remu` result and win the dispute.
   * It needs the program to execute `divu`/`remu` with `divisor > 2^31 + dividend / 2`.
   * That is common in 64-bit division routines (`__udivdi3`, `__umoddi3`, Knuth's algorithm D), which normalize the divisor so that its top bit is set.
@@ -37,14 +37,15 @@ Examples:
 
 File: `emulator/tests/audit_scr.rs`.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr005_demo_divu_remu_accept_wrong_result` | 4 `(a, d)` pairs, `divu` and `remu`: the honest and the forged step are both accepted, with different hashes | passes (shows the bug) |
-| `scr005_check_boundary` | for `a = 0x7fffffff`, the forgery is accepted exactly when `d > 2^31 + a/2` | passes (documents the exact condition) |
-| `check_signed_div_rem_reject_same_forgery` | `div`/`rem` reject the same forgery | passes |
-| `scr005_divu_remu_reject_wrapped_forgery` | expected behaviour | **fails**, `#[ignore = "SCR-005: fails until fixed"]` |
+Before the fix, `scr005_demo_divu_remu_accept_wrong_result` showed that, for 4 `(a, d)` pairs, the honest and the forged `divu`/`remu` step were both accepted, with different hashes. `scr005_check_boundary` showed that, for `a = 0x7fffffff`, the forgery was accepted exactly when `d > 2^31 + a/2`. Both were deleted with the fix; their cases moved into `scr005_divu_remu_reject_wrapped_forgery`.
 
-## Proposed fix (validated, [`patches/SCR-005.diff`](../patches/SCR-005.diff))
+| Test | Kind | Before the fix | After |
+|---|---|---|---|
+| `scr005_divu_remu_reject_wrapped_forgery` | the 4 demo pairs and the 4 divisors around the boundary, `divu` and `remu`: the honest step is accepted, the forgery is rejected by the mapping leaf and by the direct script | **fails** | passes |
+| `scr005_divu_remu_honest_edge_cases_accepted` | regression: `divisor * quotient == dividend` (the `<=` bound is tight), the largest products, divide by zero | passes | passes |
+| `check_signed_div_rem_reject_same_forgery` | `div`/`rem` reject the same forgery | passes | passes |
+
+## Fix (applied from [`patches/SCR-005.diff`](../patches/SCR-005.diff))
 
 Assert `divisor * quotient <= dividend` before the subtraction:
 
@@ -66,11 +67,11 @@ Assert `divisor * quotient <= dividend` before the subtraction:
      is_equal_to(stack, &remainder, &diff);
 ```
 
-Validation (scratch patch, reverted afterwards):
-* `scr005_divu_remu_reject_wrapped_forgery` passes, and the `scr005_demo_*` / `scr005_check_boundary` tests now fail as they should;
-* the honest traces of the fuzzer pass;
-* `audit_emu_009 check_item6_*` (the div/rem witness tests from the EMU audit) pass;
-* all 137 `bitcoin-script-riscv` unit tests pass.
+Validation of the applied fix:
+* the `scr005_*` tests pass; with the fix reverted, `scr005_divu_remu_reject_wrapped_forgery` fails;
+* the honest traces of the fuzzer pass (`AUDIT_SCR_FUZZ=1500`: 78,040 traces, 0 failures);
+* `audit_emu_009` (including the div/rem witness tests `check_item6_*`) passes;
+* all 137 `bitcoin-script-riscv` unit tests pass, including `test_division` (its dividend, turned from `100` into `00` by commit `9eae409`, was restored).
 
 ## Risks / notes
 

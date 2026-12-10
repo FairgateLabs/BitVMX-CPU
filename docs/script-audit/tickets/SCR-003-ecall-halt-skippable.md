@@ -1,6 +1,6 @@
 # SCR-003: `ecall` chooses halt or nop from a read that is not bound to a7, so a real halt can be skipped
 
-* **Status:** Confirmed (executed against the real mapping scripts). Fix proposed and validated (script + emulator), not applied.
+* **Status:** Fixed (script: `op_ecall_continue`; emulator: non-halt `ecall` records the a7 read), not committed yet. Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. Every program ends in an `ecall` halt. A lying prover can prove the halt step as "continue at pc + 4" and fork its hash chain there. This works whatever the exit code is (e.g. `exit(1)`).
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs:85-162` (`op_ecall`).
@@ -20,7 +20,7 @@ op_nop(&mut stack_if_false, trace_read);                     // non-halt: mem_wi
 * So the prover can pick the branch it wants: setting `read_1_value = 0` (or any value other than 93) selects the nop branch.
 * The read challenges don't close this gap. Any read can be challenged if its value is not what that **address** holds (a constant, an input, or the last agreed write). But they check value against the *claimed* address. Only the EXECUTE leaf can check that the address is the right one (a7), and the non-halt branch doesn't.
   * So the prover reports a read that is true but from another address. For example: `read_1 = read_2 = (x0, 0, LAST_STEP_INIT)`. x0 is never written, so value 0 at `LAST_STEP_INIT` is correct, and no read leaf can win against it.
-  * `scr003_demo_skip_halt_with_true_reads_is_unchallengeable` runs every read leaf against that forged step: `read_value` (both reads, against steps with no write, steps writing a0 and steps writing a7), `initialized` (registers as initialized data, EMU-012 style), `uninitialized` (the register range) and `future_read`. The verifier wins none.
+  * Before the fix, `scr003_demo_skip_halt_with_true_reads_is_unchallengeable` (deleted with the fix) ran every read leaf against that forged step: `read_value` (both reads, against steps with no write, steps writing a0 and steps writing a7), `initialized` (registers as initialized data, EMU-012 style), `uninitialized` (the register range) and `future_read`. The verifier wins none.
   * With the default unused reads `(0, 0, 0)` the verifier *could* win today, but only through the SCR-006 bug, which must be fixed anyway. So that is not a defence.
 
 The honest emulator does the same for non-halt syscalls: no reads and the default witness. So the script has no way to tell "a7 = 116 (putchar)" from "a7 = 93 (halt)".
@@ -42,14 +42,15 @@ Fixing SCR-001 (the opcode check) does **not** fix this. The opcode really is `e
 
 File: `emulator/tests/audit_scr.rs`.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr003_demo_halt_can_be_proven_as_nop` | `exit(0)` and `exit(1)`: the forged "continue" step is accepted by the `ecall` leaf. The honest halt is accepted only when `a0 == 0`, by design (see SCR-007). | passes (shows the bug) |
-| `scr003_demo_skip_halt_with_true_reads_is_unchallengeable` | the same skip with true x0 reads: no read leaf (`read_value`, `initialized`, `uninitialized`, `future_read`) lets the verifier win | passes (shows the bug) |
-| `scr003_ecall_leaf_rejects_skipping_a_halt` | expected behaviour | **fails**, `#[ignore = "SCR-003: fails until fixed"]` |
-| `check_ecall_fence_ebreak_honest_traces_accepted` | regression: halt, putchar (116), unknown syscall, `fence`, `ebreak`, `nop` | passes before and after the fix |
+Before the fix, two demo tests showed the bug. `scr003_demo_halt_can_be_proven_as_nop`: for `exit(0)` and `exit(1)`, the forged "continue" step was accepted by the `ecall` leaf. `scr003_demo_skip_halt_with_true_reads_is_unchallengeable`: the same skip with true x0 reads, where no read leaf lets the verifier win. Both were deleted with the fix.
 
-## Proposed fix (validated together with SCR-001 and SCR-002)
+| Test | Kind | Before the fix | After |
+|---|---|---|---|
+| `scr003_ecall_leaf_rejects_skipping_a_halt` | `exit(0)` and `exit(1)`: the skip is rejected with no reads, with true x0 reads, and with the real a7 read but the old empty witness. The honest halt is accepted only when `a0 == 0`, by design (see SCR-007). | **fails** | passes |
+| `scr003_non_halt_ecall_reads_a7` | syscalls 116, 64 and 1234: the trace reads a7 with witness `(Register, Unused, Unused)` and is accepted; the same step claiming a7 = 93 is rejected | **fails** | passes |
+| `check_ecall_fence_ebreak_honest_traces_accepted` | regression: halt, putchar (116), unknown syscall, `fence`, `ebreak`, `nop` | passes | passes |
+
+## Fix (applied together with SCR-001 and SCR-002)
 
 * **Emulator:** for non-halt syscalls, record the a7 read: `read_1 = registers.to_trace_read(A7)`, `mem_witness = (Register, Unused, Unused)`. Reads are not hashed, so hashes, checkpoints and n-ary searches don't change.
 * **Script:** the non-halt branch becomes `op_ecall_continue`, which checks:
@@ -168,7 +169,7 @@ File: `emulator/tests/audit_scr.rs`.
              )
 ```
 
-The complete, compiling patch used for validation is [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff) (`git apply` from `BitVMX-CPU/`). The validation results are listed in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#proposed-fix-validated-together-with-scr-002-and-scr-003).
+The complete patch, [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff), was applied as is. The validation results are listed in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
 
 ## Risks / notes
 

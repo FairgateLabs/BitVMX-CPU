@@ -372,11 +372,16 @@ pub fn op_ecall(
             }
             program.pc.next_address();
             //treat any syscall as a nop
+            // a7 is read so the script can prove this is not a halt
             (
-                TraceRead::default(),
+                read_1,
                 TraceRead::default(),
                 TraceWrite::default(),
-                MemoryWitness::default(),
+                MemoryWitness::new(
+                    MemoryAccessType::Register,
+                    MemoryAccessType::Unused,
+                    MemoryAccessType::Unused,
+                ),
             )
         }
         93 => {
@@ -404,11 +409,16 @@ pub fn op_ecall(
         _ => {
             error!("Unimplemented syscall: {}", syscall);
             program.pc.next_address();
+            // a7 is read so the script can prove this is not a halt
             (
-                TraceRead::default(),
+                read_1,
                 TraceRead::default(),
                 TraceWrite::default(),
-                MemoryWitness::default(),
+                MemoryWitness::new(
+                    MemoryAccessType::Register,
+                    MemoryAccessType::Unused,
+                    MemoryAccessType::Unused,
+                ),
             )
         }
     }

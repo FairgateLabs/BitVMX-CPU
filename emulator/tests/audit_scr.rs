@@ -9,9 +9,11 @@
 //! n-ary search lands there, and the verifier has nothing left to challenge.
 //!
 //! Test kinds (same convention as the EMU audit):
-//! * `scrNNN_demo_*`: shows the bug, passes today. Delete or flip it when the fix lands.
+//! * `scrNNN_demo_*`: shows a bug that is not fixed in the CPU (SCR-004 is fixed in the client,
+//!   SCR-006 is open). Deleted when the fix lands.
 //! * `#[ignore = "SCR-0NN: fails until fixed"]`: asserts the correct behaviour, fails today.
-//! * `fuzz_*` / `check_*`: regression checks that pass today and must keep passing.
+//! * `scrNNN_*` (no prefix): asserts the fixed behaviour (SCR-001, 002, 003, 005).
+//! * `fuzz_*` / `check_*`: regression checks that must keep passing.
 //!
 //! Run: `cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignored`
 
@@ -25,7 +27,7 @@ use bitcoin_script_riscv::riscv::{
 use bitvmx_cpu_definitions::{
     challenge::ChallengeType,
     constants::LAST_STEP_INIT,
-    memory::{Chunk, MemoryAccessType, MemoryWitness, SectionDefinition},
+    memory::{Chunk, MemoryAccessType, MemoryWitness},
     trace::{
         compute_step_hash, generate_initial_step_hash, hash_to_string, ProgramCounter, TraceRWStep,
         TraceRead, TraceStep, TraceWrite,
@@ -168,23 +170,6 @@ fn nop_trace_for(t: &TraceRWStep) -> TraceRWStep {
         None,
         MemoryWitness::default(),
     )
-}
-
-fn assert_two_different_steps_accepted(honest: &TraceRWStep, forged: &TraceRWStep, forged_leaf: &str) {
-    let h0: [u8; 20] = generate_initial_step_hash().try_into().unwrap();
-    assert!(honest_leaf_accepts(honest), "honest trace must be accepted");
-    assert!(leaf_accepts(forged_leaf, forged), "forged trace accepted by `{}`", forged_leaf);
-    let (a, b) = (step_hash(&h0, &honest.trace_step), step_hash(&h0, &forged.trace_step));
-    assert_ne!(a, b, "the two accepted steps must hash differently");
-    println!(
-        "opcode 0x{:08x}: honest step {:?} and forged step {:?} (leaf `{}`) are both accepted, hashes {} / {}",
-        honest.read_pc.opcode,
-        honest.trace_step,
-        forged.trace_step,
-        forged_leaf,
-        hash_to_string(&a),
-        hash_to_string(&b)
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,52 +364,13 @@ fn scr001_cases() -> Vec<(&'static str, u32, Vec<(u32, u32)>)> {
     ]
 }
 
+/// The `opcode` challenge is what protects against a faked opcode: if the prover claims a real
+/// nop where the ROM has `add`, the `nop` leaf accepts the step (the opcode it sees is a nop),
+/// but the verifier's `opcode` leaf wins. (Before the SCR-001 fix the prover didn't need to fake
+/// the opcode: the `nop` leaf accepted the real `add`, and the `opcode` challenge couldn't win.)
 #[test]
-fn scr001_demo_nop_leaf_accepts_any_instruction_as_nop() {
-    for (name, opcode, regs) in scr001_cases() {
-        let honest = &run_instruction(opcode, &regs, &[0; 4])[0];
-        let forged = nop_trace_for(honest);
-        println!("{}", name);
-        assert_two_different_steps_accepted(honest, &forged, "nop");
-    }
-}
-
-#[test]
-fn scr001_demo_ecall_leaf_accepts_any_instruction_as_nop() {
-    for (name, opcode, regs) in scr001_cases() {
-        let honest = &run_instruction(opcode, &regs, &[0; 4])[0];
-        let forged = nop_trace_for(honest);
-        println!("{}", name);
-        assert_two_different_steps_accepted(honest, &forged, "ecall");
-    }
-}
-
-/// The verifier's `opcode` leaf (ROM code chunk) cannot catch the SCR-001 forgery: the forged
-/// trace carries the REAL opcode of the ROM (only the leaf the prover picked ignores it). (There
-/// is no `rom` data challenge any more, EMU-014; it couldn't catch it either, the forged trace has
-/// no reads.) Control: if the prover instead fakes the opcode (e.g.
-/// claims `nop` where the ROM has `add`), the `nop` leaf accepts it too, but then the `opcode`
-/// challenge wins, which is the mechanism that protects against a wrong opcode.
-#[test]
-fn scr001_demo_opcode_challenge_cannot_catch_it() {
-    let rodata_word = 0x1234_5678;
+fn check_faked_opcode_caught_by_opcode_challenge() {
     let rom = |opcode: u32| Chunk { base_addr: CODE, data: vec![opcode, 0] };
-    for (name, opcode, regs) in scr001_cases() {
-        let honest = &run_instruction(opcode, &regs, &[rodata_word]).remove(0);
-        let forged = nop_trace_for(honest);
-        assert!(leaf_accepts("nop", &forged));
-
-        let opcode_challenge = ChallengeType::Opcode {
-            prover_pc_read: forged.read_pc.clone(),
-            chunk_index: 0,
-            chunk: Some(rom(opcode)),
-        };
-        let op_wins = execute_challenge(&opcode_challenge);
-        println!("{}: forged nop step (real opcode 0x{:08x}): opcode challenge wins = {}", name, opcode, op_wins);
-        assert!(!op_wins);
-    }
-
-    // control: a faked opcode is accepted by the nop leaf but caught by the opcode challenge
     let add = enc_r(0, 3, 2, 0, 1);
     let honest = run_instruction(add, &[(2, 5), (3, 7)], &[]).remove(0);
     let mut faked = nop_trace_for(&honest);
@@ -440,13 +386,34 @@ fn scr001_demo_opcode_challenge_cannot_catch_it() {
 }
 
 #[test]
-#[ignore = "SCR-001: fails until fixed"]
 fn scr001_nop_and_ecall_leaves_reject_other_opcodes() {
     for (name, opcode, regs) in scr001_cases() {
         let honest = &run_instruction(opcode, &regs, &[0; 4])[0];
         let forged = nop_trace_for(honest);
+        assert!(honest_leaf_accepts(honest), "{}: honest trace rejected", name);
         assert!(!leaf_accepts("nop", &forged), "{}: nop leaf accepted", name);
         assert!(!leaf_accepts("ecall", &forged), "{}: ecall leaf accepted", name);
+    }
+}
+
+/// Every encoding the emulator executes as a nop is still accepted by the `nop` leaf
+/// (rd = x0 for OP-IMM, OP, LUI, AUIPC; fence; ebreak; misaligned load into x0 at micro 2).
+#[test]
+fn scr001_nop_leaf_accepts_every_nop_encoding() {
+    let mut traces = vec![
+        run_instruction(NOP, &[], &[]).remove(0),
+        run_instruction(enc_i(-5, 3, 4, 0, 0x13), &[(3, 9)], &[]).remove(0), // xori x0, x3, -5
+        run_instruction(enc_r(1, 2, 1, 4, 0), &[(1, 7), (2, 0)], &[]).remove(0), // div x0, x1, x2
+        run_instruction(enc_u(0x1234_5000, 0, 0x37), &[], &[]).remove(0), // lui x0
+        run_instruction(enc_u(0x1234_5000, 0, 0x17), &[], &[]).remove(0), // auipc x0
+        run_instruction(0x0ff0_000f, &[], &[]).remove(0),                 // fence
+        run_instruction(0x0010_0073, &[], &[]).remove(0),                 // ebreak
+    ];
+    // misaligned lw x0, 1(x5): micro 2 ends the load
+    traces.push(run_instruction(enc_i(1, 5, 2, 0, 0x03), &[(5, DATA)], &[1, 2]).remove(2));
+    for t in &traces {
+        assert_eq!(get_key_from_opcode(t.read_pc.opcode, t.read_pc.pc.get_micro()).unwrap(), "nop");
+        assert!(honest_leaf_accepts(t), "0x{:08x} micro {}", t.read_pc.opcode, t.read_pc.pc.get_micro());
     }
 }
 
@@ -498,15 +465,6 @@ fn scr002_cases() -> Vec<(&'static str, TraceRWStep, TraceRWStep, &'static str)>
 }
 
 #[test]
-fn scr002_demo_instruction_leaves_accept_write_to_x0() {
-    for (name, honest, forged, leaf) in scr002_cases() {
-        println!("{}", name);
-        assert_two_different_steps_accepted(&honest, &forged, leaf);
-    }
-}
-
-#[test]
-#[ignore = "SCR-002: fails until fixed"]
 fn scr002_instruction_leaves_reject_rd0_write() {
     for (name, honest, forged, leaf) in scr002_cases() {
         assert!(honest_leaf_accepts(&honest), "{}: honest trace rejected", name);
@@ -518,87 +476,43 @@ fn scr002_instruction_leaves_reject_rd0_write() {
 // SCR-003: ecall chooses halt vs. nop from an unconstrained read; a real halt can be skipped
 // ---------------------------------------------------------------------------------------------
 
+/// The `ecall` leaf's non-halt branch now reads a7 (`read_1` address = a7, memory witness
+/// `register, unused, unused`), so the halt branch is taken iff the a7 the prover reads is 93,
+/// and a wrong a7 value is refuted by the read challenges. Skipping a halt is rejected, with
+/// no reads (`nop_trace_for`), with true reads of another register (x0), and with the real a7
+/// read but the old empty witness, for any a0.
 #[test]
-fn scr003_demo_halt_can_be_proven_as_nop() {
+fn scr003_ecall_leaf_rejects_skipping_a_halt() {
     for a0 in [0u32, 1] {
         let honest = &run_instruction(ECALL, &[(17, 93), (10, a0)], &[])[0];
-        let forged = nop_trace_for(honest); // read_1_value = 0 != 93 -> nop branch
-        println!(
-            "exit({}): honest halt accepted by `ecall` leaf: {}, forged 'continue to pc+4' accepted: {}",
-            a0,
-            honest_leaf_accepts(honest),
-            leaf_accepts("ecall", &forged)
-        );
-        assert!(leaf_accepts("ecall", &forged));
+        let no_reads = nop_trace_for(honest);
+        let mut x0_reads = nop_trace_for(honest);
+        x0_reads.read_1 = TraceRead::new(reg(0), 0, LAST_STEP_INIT);
+        x0_reads.read_2 = TraceRead::new(reg(0), 0, LAST_STEP_INIT);
+        x0_reads.mem_witness = MemoryWitness::new(MemoryAccessType::Register, MemoryAccessType::Unused, MemoryAccessType::Unused);
+        let mut a7_empty_witness = nop_trace_for(honest);
+        a7_empty_witness.read_1 = honest.read_1.clone();
+        for (name, forged) in [("no reads", &no_reads), ("x0 reads", &x0_reads), ("a7 read, empty witness", &a7_empty_witness)] {
+            assert!(!leaf_accepts("ecall", forged), "exit({}): skip with {} accepted", a0, name);
+        }
         assert_eq!(honest_leaf_accepts(honest), a0 == 0, "a failing halt can't be proven (by design)");
     }
 }
 
-/// The read challenges refute a read whose VALUE is wrong for its ADDRESS. They can't refute a
-/// read that is true but taken from the wrong address. The `ecall` leaf's non-halt branch (like
-/// `nop`) never binds read_1 to a7, so the prover fills the read slots with true reads of x0
-/// (`value 0, last_step INIT`) and skips the halt. No read leaf can win against those reads.
+/// A non-halt `ecall` now reads a7, and that trace is accepted. Claiming a7 = 93 instead takes
+/// the halt branch and is rejected.
 #[test]
-fn scr003_demo_skip_halt_with_true_reads_is_unchallengeable() {
-    let honest = &run_instruction(ECALL, &[(17, 93), (10, 0)], &[])[0];
-    let mut forged = nop_trace_for(honest);
-    forged.read_1 = TraceRead::new(reg(0), 0, LAST_STEP_INIT); // a true read of x0, not of a7
-    forged.read_2 = TraceRead::new(reg(0), 0, LAST_STEP_INIT);
-    assert!(leaf_accepts("ecall", &forged), "the forged skip must be provable");
-
-    // candidate write steps for read_value: a step without write and steps that write a0 / a7
-    let no_write = run_instruction(enc_b(8, 0, 0, 1), &[], &[]).remove(0).trace_step;
-    let writes_a0 = run_instruction(enc_i(0, 0, 0, 10, 0x13), &[], &[]).remove(0).trace_step;
-    let writes_a7 = run_instruction(enc_i(93, 0, 0, 17, 0x13), &[], &[]).remove(0).trace_step;
-    let h = [0x42u8; 20];
-    let registers = (REGISTERS_BASE_ADDRESS, REGISTERS_BASE_ADDRESS + 34 * 4 - 1);
-    let mut wins = vec![];
-    for selector in [1u32, 2] {
-        for (name, step) in [("no-write", &no_write), ("writes a0", &writes_a0), ("writes a7", &writes_a7)] {
-            let c = ChallengeType::ReadValue {
-                prover_read_1: forged.read_1.clone(),
-                prover_read_2: forged.read_2.clone(),
-                read_selector: selector,
-                prover_hash: hash_to_string(&h),
-                trace: step.clone(),
-                prover_next_hash: hash_to_string(&step_hash(&h, step)),
-                prover_write_step_tk: 2,
-                prover_conflict_step_tk: 9,
-            };
-            wins.push((format!("read_value(read_{}, {})", selector, name), execute_challenge(&c)));
-        }
-        let regs_chunk = Chunk { base_addr: REGISTERS_BASE_ADDRESS, data: vec![0; 34] }; // EMU-012 style
-        wins.push((format!("initialized(read_{}, registers chunk)", selector), execute_challenge(&ChallengeType::InitializedData {
-            prover_read_1: forged.read_1.clone(),
-            prover_read_2: forged.read_2.clone(),
-            read_selector: selector,
-            chunk_index: 0,
-            chunk: Some(regs_chunk),
-        })));
-        wins.push((format!("uninitialized(read_{}, registers range)", selector), execute_challenge(&ChallengeType::UninitializedData {
-            prover_read_1: forged.read_1.clone(),
-            prover_read_2: forged.read_2.clone(),
-            read_selector: selector,
-            sections: Some(SectionDefinition { ranges: vec![registers] }),
-        })));
-        wins.push((format!("future_read(read_{})", selector), execute_challenge(&ChallengeType::FutureRead {
-            prover_conflict_step_tk: 9,
-            prover_read_step_1: forged.read_1.last_step,
-            prover_read_step_2: forged.read_2.last_step,
-            read_selector: selector,
-        })));
+fn scr003_non_halt_ecall_reads_a7() {
+    for syscall in [116u32, 64, 1234] {
+        let t = &run_instruction(ECALL, &[(17, syscall), (10, 7)], &[])[0];
+        assert_eq!(t.read_1.address, reg(17));
+        assert_eq!(t.read_1.value, syscall);
+        assert_eq!(t.mem_witness.byte(), MemoryWitness::new(MemoryAccessType::Register, MemoryAccessType::Unused, MemoryAccessType::Unused).byte());
+        assert!(honest_leaf_accepts(t), "syscall {}", syscall);
+        let mut lie = t.clone();
+        lie.read_1.value = 93;
+        assert!(!honest_leaf_accepts(&lie), "syscall {}: a7 = 93 must take the halt branch", syscall);
     }
-    for (name, w) in &wins {
-        println!("skip-halt with true x0 reads: {} -> verifier wins = {}", name, w);
-    }
-    assert!(wins.iter().all(|(_, w)| !w));
-}
-
-#[test]
-#[ignore = "SCR-003: fails until fixed"]
-fn scr003_ecall_leaf_rejects_skipping_a_halt() {
-    let honest = &run_instruction(ECALL, &[(17, 93), (10, 0)], &[])[0];
-    assert!(!leaf_accepts("ecall", &nop_trace_for(honest)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -621,41 +535,35 @@ fn divu_forgery(a: u32, d: u32, rem: bool) -> (TraceRWStep, TraceRWStep) {
     (honest, forged)
 }
 
+/// `div_check` now asserts `divisor * quotient <= dividend`, so the wrapped forgery
+/// (`q = 1`, `r = a - d mod 2^32`) is rejected for every `a < d`, including the divisors above
+/// `2^31 + a/2` that were accepted before (and the boundary around it).
 #[test]
-fn scr005_demo_divu_remu_accept_wrong_result() {
-    for (a, d) in [(4u32, 0xffff_ffffu32), (0x7fff_ffff, 0xc000_0000), (0, 0x8000_0001), (0x1234, 0x9000_0000)] {
+fn scr005_divu_remu_reject_wrapped_forgery() {
+    let a_max = 0x7fff_ffffu32;
+    let boundary = 0x8000_0000u32 + a_max / 2;
+    let mut cases = vec![(4u32, 0xffff_ffffu32), (0x7fff_ffff, 0xc000_0000), (0, 0x8000_0001), (0x1234, 0x9000_0000)];
+    cases.extend([boundary - 1, boundary, boundary + 1, boundary + 2].map(|d| (a_max, d)));
+    for (a, d) in cases {
         for rem in [false, true] {
             let (honest, forged) = divu_forgery(a, d, rem);
             let op = if rem { "remu" } else { "divu" };
-            println!(
-                "{}(0x{:08x}, 0x{:08x}): honest = 0x{:08x}, forged = 0x{:08x} (witness 0x{:08x})",
-                op, a, d, honest.trace_step.write_1.value, forged.trace_step.write_1.value, forged.witness.unwrap()
-            );
-            assert_two_different_steps_accepted(&honest, &forged, op);
-            assert!(direct_script_accepts(&forged));
+            assert!(honest_leaf_accepts(&honest), "{}(0x{:08x}, 0x{:08x}): honest rejected", op, a, d);
+            assert!(!leaf_accepts(op, &forged), "{}(0x{:08x}, 0x{:08x}): forged accepted", op, a, d);
+            assert!(!direct_script_accepts(&forged), "{}(0x{:08x}, 0x{:08x}): forged accepted (direct)", op, a, d);
         }
     }
 }
 
-/// The condition is exactly `d > 2^31 + a/2` (with `a < d`): below that the forgery is rejected.
+/// Honest divisions where `divisor * quotient == dividend` (remainder 0, the `<=` bound is tight)
+/// and the largest products are still accepted.
 #[test]
-fn scr005_check_boundary() {
-    let a = 0x7fff_ffffu32;
-    let boundary = 0x8000_0000u32 + a / 2; // forged remainder a - d (mod 2^32) must be < d
-    for d in [boundary - 1, boundary, boundary + 1, boundary + 2] {
-        let (_, forged) = divu_forgery(a, d, false);
-        let r = a.wrapping_sub(d);
-        println!("d = 0x{:08x}: forged remainder 0x{:08x} < d: {}, accepted: {}", d, r, r < d, leaf_accepts("divu", &forged));
-        assert_eq!(leaf_accepts("divu", &forged), r < d);
-    }
-}
-
-#[test]
-#[ignore = "SCR-005: fails until fixed"]
-fn scr005_divu_remu_reject_wrapped_forgery() {
-    for rem in [false, true] {
-        let (_, forged) = divu_forgery(4, 0xffff_ffff, rem);
-        assert!(!direct_script_accepts(&forged));
+fn scr005_divu_remu_honest_edge_cases_accepted() {
+    for (a, d) in [(0xffff_fffeu32, 0x7fff_ffffu32), (0xffff_ffff, 1), (0xffff_ffff, 0xffff_ffff), (0xffff_ffff, 0x8000_0000), (0, 0xffff_ffff), (7, 0)] {
+        for f3 in [5u32, 7] {
+            let t = run_instruction(enc_r(0x01, RS2, RS1, f3, RD), &[(RS1, a), (RS2, d)], &[]).remove(0);
+            assert!(honest_leaf_accepts(&t), "f3={} a=0x{:08x} d=0x{:08x}", f3, a, d);
+        }
     }
 }
 

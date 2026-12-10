@@ -1,15 +1,15 @@
 # SCR-004: The EXECUTE leaf drops the high nibble of `prover_write_micro`, but that nibble is hashed
 
-* **Status:** Confirmed on the real EXECUTE leaf with real Winternitz signatures. Fix proposed and validated in the test, not applied.
+* **Status:** Fixed in the client (the strip script asserts that the high nibble of both micro bytes is zero), not committed yet. Confirmed before the fix on the real EXECUTE leaf with real Schnorr and Winternitz signatures.
 * **Severity:** Critical. A lying prover can fork its hash chain on **any** step and prove that step, by changing only the micro's high nibble (e.g. `0x00` → `0x10`). It wins every dispute.
 * **Area:**
-  * `rust-bitvmx-client/src/program/protocols/dispute/mod.rs:1164-1181` (`get_reverse_and_strip_scripts`, "TODO: This is a workaround to remove one nibble from the micro instructions").
+  * `rust-bitvmx-client/src/program/protocols/dispute/mod.rs` (`get_reverse_and_strip_scripts`, "TODO: This is a workaround to remove one nibble from the micro instructions").
   * `bitcoin-script-riscv/src/riscv/trace.rs`: `STraceStep::define` has `micro` as **1** nibble.
   * `definitions/src/trace.rs:112-119` (`TraceStep::to_bytes`): the micro is hashed as a full **byte**. So does `challenges.rs:218-241` (`trace_hash_challenge`), where `write_micro` is 2 nibbles.
 
 ## Bug
 
-The prover signs `prover_write_micro` as one byte (two WOTS nibbles). The EXECUTE leaf's strip script removes the most significant nibble without looking at it:
+The prover signs `prover_write_micro` as one byte (two WOTS nibbles). Before the fix, the EXECUTE leaf's strip script removed the most significant nibble without looking at it:
 
 ```rust
 let stripped = stack.move_var_sub_n(stackvars["prover_write_micro"], 0);
@@ -34,35 +34,34 @@ The instruction script then compares only the low nibble with the micro it compu
 
 ## Test
 
-* CPU: `emulator/tests/audit_scr.rs::scr004_demo_micro_high_nibble_changes_hash_and_trace_hash_leaf_cannot_win`. It shows that the hash changes and that `execute_challenge(TraceHash | TraceHashZero)` can't win against the forged step.
+* CPU: `emulator/tests/audit_scr.rs::scr004_demo_micro_high_nibble_changes_hash_and_trace_hash_leaf_cannot_win`. It shows that the hash changes and that `execute_challenge(TraceHash | TraceHashZero)` can't win against the forged step. It still passes after the fix, which is in the client: it documents why the leaf must check the nibble.
 * Client: `rust-bitvmx-client/tests/audit_scr_004_write_micro_nibble.rs`.
-  * It rebuilds the EXECUTE leaf exactly as `execute_script` does: TRACE_VARS without `prover_witness`, `verify_winternitz_signatures_aux`, `get_reverse_script`, the strip script of `get_reverse_and_strip_scripts`, the `nop` script from the mapping, and a 4-round n-ary definition.
-  * It runs the leaf with real Winternitz signatures. The `<agg> OP_CHECKSIGVERIFY` prefix is stripped, as in the EMU-013 test.
+  * It runs `verifiers/add-test.elf` and takes the real trace of steps 1 (`addi`), 2 (`jal`) and 16 (`lw_0`).
+  * For each step it builds the EXECUTE leaf with the client's own code, as `execute_script` does: `build_trace_vars` (without `prover_witness` when the leaf needs no witness), `DisputeResolutionProtocol::get_reverse_and_strip_scripts`, the instruction script from the mapping, and `verify_winternitz_signatures_aux`. Both helpers were made `pub` for the test.
+  * It signs the step's values as `execution.rs` does, with the verifier's selection bits for the conflict step, and runs the whole leaf with real Schnorr and Winternitz signatures.
 
-| Test | Kind | Result now |
-|---|---|---|
-| `scr004_control_low_nibble_is_checked` | `0x00` accepted, `0x01` rejected | passes |
-| `scr004_demo_high_nibble_is_not_checked` | `0x10` and `0xf0` accepted | passes (shows the bug) |
-| `scr004_execute_leaf_rejects_non_zero_high_nibble` | expected behaviour | **fails**, `#[ignore = "SCR-004: fails until fixed"]` |
-| `scr004_proposed_fix_rejects_non_zero_high_nibble` | the leaf with the fix below: `0x00` accepted; `0x01`, `0x10` and `0xf0` rejected | passes |
-
-```
-cargo test --release --test audit_scr_004_write_micro_nibble -- --nocapture --include-ignored
-```
+| Test | Kind | Before the fix | After |
+|---|---|---|---|
+| `scr004_control_low_nibble_is_checked` | write micro `0x00` accepted, `0x01` rejected | passes | passes |
+| `scr004_execute_leaf_rejects_non_zero_high_nibble` | write micro `0x10` and `0xf0` rejected | **fails** (both accepted) | passes |
+| `scr004_execute_leaf_rejects_non_zero_read_pc_micro_high_nibble` | read pc micro `0x00` accepted, `0x10` and `0xf0` rejected | **fails** (both accepted) | passes |
 
 ```
-write_micro 0x00 -> accepted = true; 0x01 -> accepted = false
-write_micro 0x10 -> accepted = true
-write_micro 0xf0 -> accepted = true
-fixed leaf: write_micro 0x00 -> accepted = true
-fixed leaf: write_micro 0x01 -> accepted = false
-fixed leaf: write_micro 0x10 -> accepted = false
-fixed leaf: write_micro 0xf0 -> accepted = false
+cargo test --release --test audit_scr_004_write_micro_nibble -- --nocapture
 ```
 
-## Proposed fix (client only, validated in the test above)
+```
+step 1 (addi): prover_write_micro 0x00 -> accepted = true
+step 1 (addi): prover_write_micro 0x01 -> accepted = false
+step 1 (addi): prover_write_micro 0x10 -> accepted = false   (true before the fix)
+step 1 (addi): prover_write_micro 0xf0 -> accepted = false   (true before the fix)
+step 1 (addi): prover_read_pc_micro 0x10 -> accepted = false (true before the fix)
+...
+```
 
-Assert that the high nibble is zero instead of dropping it, for both micro bytes (for `read_pc_micro`, defence in depth):
+## Fix (client only, applied)
+
+The strip script asserts that the high nibble is zero instead of dropping it, for both micro bytes (for `read_pc_micro`, defence in depth):
 
 ```diff
 --- a/src/program/protocols/dispute/mod.rs
@@ -72,8 +71,8 @@ Assert that the high nibble is zero instead of dropping it, for both micro bytes
 -                stack.drop(stripped);
 -                let stripped = stack.move_var_sub_n(stackvars["prover_read_pc_micro"], 0);
 -                stack.drop(stripped);
-+                // the micro is signed as a byte but the instruction scripts use one nibble:
-+                // the high nibble is hashed, so it must be zero
++                // SCR-004: the micro is signed as a byte but the instruction scripts use one
++                // nibble. The step hash covers the whole byte, so the high nibble must be zero.
 +                for micro in ["prover_write_micro", "prover_read_pc_micro"] {
 +                    let high = stack.move_var_sub_n(stackvars[micro], 0);
 +                    let zero = stack.number(0);
