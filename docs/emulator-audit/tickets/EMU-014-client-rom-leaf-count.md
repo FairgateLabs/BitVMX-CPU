@@ -1,6 +1,6 @@
 # EMU-014: The client's `rom` challenge leaves are dead code, and their leaf counter can shift every later challenge leaf
 
-* **Status:** Confirmed by code reading and section measurements. No executable test: the counter lives inside `challenge_scripts`, which needs a full `ProgramContext`.
+* **Status:** Fixed in the client: `rust-bitvmx-client` commit `a76c67c` (branch `claudeaudit`); `ChallengeType::RomData` removed from BitVMX-CPU as well. Confirmed by the test below, which fails before the fix on a program whose `.rodata` has a multiple of 4 words.
 * **Severity:** Medium (latent).
   * No program in the repo triggers it today.
   * Once triggered, the honest verifier can't post the `initialized`, `uninitialized`, `future_read`, `read_value_nary_search` or `equivocation_resign` challenges, so a lying prover wins those cases.
@@ -53,26 +53,32 @@
 
 Any future program that keeps a section named exactly `.rodata` with a word count that is a multiple of 4 (about 1 in 4 layouts) triggers the shift. Nothing at setup time detects it.
 
-## Proposed fix (not applied)
+## Fix (client `a76c67c`, `src/program/protocols/dispute/challenge.rs`)
 
-1. Remove the `"rom"` entry from `CHALLENGES` and its branch: the emulator never uses it, and `initialized` already covers `.rodata`. Remove the `RomData` arm of `get_challenge_leaf` too, or make it return an error.
-2. Hardening that removes this class of bug: derive each leaf start from the leaves actually pushed, not from a separate counter:
+1. The `"rom"` entry is removed from `CHALLENGES` (now 13 entries), together with its branch in `challenge_scripts`: the emulator never chooses it, and `initialized` already covers `.rodata`. `ChallengeType::RomData` is deleted (BitVMX-CPU `definitions`, its `execute_challenge` arm in `bitcoin-script-riscv`, and the client's `get_challenge_leaf` arm), along with the client's unused `ROM_CHALLENGE` and `RomDataNotFound`. `rom_challenge` (the script) stays: the Const input leaves use it.
+2. Every `challenge_leaf_start_<name>` is now `challenge_leaf_script.len()` when the challenge starts, in both the `ConflictStep` and the `ReadValueChallenge` loops. The separate `challenge_current_leaf` counter is gone, so a leaf start can't drift from the leaves actually pushed.
 
 ```diff
--                context.globals.set_var(
--                    id,
--                    &format!("challenge_leaf_start_{}", challenge_name),
 -                    VariableTypes::Number(challenge_current_leaf),
--                )?;
-+                context.globals.set_var(
-+                    id,
-+                    &format!("challenge_leaf_start_{}", challenge_name),
 +                    VariableTypes::Number(challenge_leaf_script.len() as u32),
-+                )?;
 ```
 
-(Do the same in the `ReadValueChallenge` loop, and drop `challenge_current_leaf`.)
+Fewer leaves (no `rom`), so the dispute taproot changes. Ship with the other leaf-changing fixes (EMU-011, EMU-012, EMU-013).
 
-If the `rom` leaves are kept instead, iterate over words (`address = base + 4 * i` for `i in 0..words`) and use `(address - base) / 4` as the offset.
+## Tests
 
-Both options change the taproot (fewer leaves, or different leaves), so ship with the other leaf-changing fixes (EMU-011, EMU-012, EMU-013).
+File: `rust-bitvmx-client/tests/audit_emu_014_challenge_leaf_starts.rs`. It runs the real `challenge_scripts` (on `TestProgramContextEnv`, no bitcoind) with Winternitz keys for every variable, for both n-ary search types, and checks:
+* the leaf starts are consecutive and cover every leaf, with each challenge's leaf count taken from the program (input words, code chunks, initialized chunks, n-ary hashes);
+* every leaf in a challenge's range signs exactly that challenge's variables.
+
+No program in the repo has a `.rodata` with a multiple of 4 words, so the test builds a copy of `add-test.elf` with its `.rodata` section header grown from 5 to 8 words (the program only has to load, it never runs).
+
+| Test | Before the fix | After |
+|---|---|---|
+| `emu014_leaf_starts_match_leaves_add_test` (5 `.rodata` words: old counter happens to be right) | passes | passes |
+| `emu014_leaf_starts_match_leaves_rodata_multiple_of_4_words` (8 words) | **fails**: `initialized` starts at leaf 14, its first leaf is 13 (2 `rom` leaves pushed, 3 counted) | passes |
+| `emu014_no_rom_challenge` (no `rom` in `CHALLENGES`) | **fails** | passes |
+
+```
+cargo test --release --test audit_emu_014_challenge_leaf_starts -- --nocapture
+```

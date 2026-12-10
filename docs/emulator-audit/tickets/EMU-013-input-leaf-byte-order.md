@@ -1,6 +1,6 @@
 # EMU-013: The on-chain `input` challenge leaves compare input words in the wrong byte order
 
-* **Status:** Confirmed (executed against the real leaf scripts). Fix proposed and validated in the test, not applied.
+* **Status:** Fixed in the client: `rust-bitvmx-client` commit `433ba79` (branch `claudeaudit`). Before the fix, the leaf tests and the end-to-end tests below failed (the wrong participant won).
 * **Severity:** Critical.
   * An honest prover loses whenever the program reads a non-palindromic input word. Real inputs (hashes, txids, proofs) are almost never palindromic.
   * A lying prover can't be refuted when its lie is the byte-swapped input word.
@@ -36,103 +36,51 @@ This works for any DRP whose program reads its input.
 
 **Lying prover, honest verifier:** the prover commits `read = from_be_bytes(b)` (the byte-swapped word) instead of the real value. The honest verifier's emulator detects the conflict and picks `InputData`, but the leaf script rejects it, so the lie stands.
 
-## Test
-
-File: `rust-bitvmx-client/tests/audit_emu_013_input_byte_order.rs` (in the client, because the bug is in how the client assembles and signs the leaf).
-
-How the test works:
-* It rebuilds the leaf exactly as `challenge.rs` does: the same `verify_winternitz_signatures_aux` call, the same reverse script, and `input_challenge` / `rom_challenge`.
-* It strips only the 34-byte `<agg> OP_CHECKSIGVERIFY` prefix and runs the rest with real Winternitz signatures. The witness layout matches `get_winternitz_signature_for_script` / `push_winternitz_signature`.
-* The honest read value comes from the emulator (`load_input` + `read_mem` on `verifiers/add-test.elf`).
-
-| Test | Kind | Result now |
-|---|---|---|
-| `emu013_control_palindromic_input_works` | control: input `11111111`, honest read → verifier loses, lie `0x11111100` → verifier wins (both leaf kinds) | passes |
-| `emu013_demo_honest_prover_loses_on_non_palindromic_input` | demonstration: input `01 02 03 04` | passes (shows the bug) |
-| `emu013_input_leaves_match_emulator_byte_order` | expected behaviour, real leaves | **fails**, `#[ignore = "EMU-013: fails until fixed"]` |
-| `emu013_proposed_fix_matches_emulator_byte_order` | the leaves with the fix below, 4 input patterns: honest → verifier loses; byte-swapped lie and 1-bit lie → verifier wins | passes |
-
-Command (from `rust-bitvmx-client/`; uses the workspace path overrides, so it builds against the local BitVMX-CPU):
-
-```
-cargo test --release --test audit_emu_013_input_byte_order -- --nocapture --include-ignored
-```
-
-```
-input bytes [01, 02, 03, 04]: the emulator reads 0x04030201
-prover: honest read 0x04030201 -> verifier_wins = true; byte-swapped lie 0x01020304 -> verifier_wins = false
-const: honest read 0x04030201 -> verifier_wins = true; byte-swapped lie 0x01020304 -> verifier_wins = false
-prover: palindromic input, honest read -> verifier_wins = false, lie -> true
-fixed prover [01, 02, 03, 04]: honest 0x04030201 -> false, swapped -> true, off-by-one-bit -> true
-fixed const [de, ad, be, ef]: honest 0xefbeadde -> false, swapped -> true, off-by-one-bit -> true
-...
-test result: 3 passed; 1 failed (the ignored expected-behaviour test)
-```
-
-## Proposed fix (client only, validated in the test above)
+## Fix (client only, applied in `433ba79`)
 
 What can and can't change:
 * The signed input bytes must stay raw: they are also the program input (`unify_inputs`), and for `prover_prev` they come from another protocol.
 * The emulator's byte order is the correct RISC-V semantics. Changing it would change every program's result.
 
-So the leaf converts the committed word to the little-endian read order before comparing it:
-* prover, verifier and prover_prev input leaves run a 4-byte swap of `prover_program_input_j` between the reverse script and `input_challenge`;
-* Const leaves use `from_le_bytes`.
+So the leaf converts the committed word to the little-endian read order before comparing it. In `src/program/protocols/dispute/challenge.rs` the input leaves are now built by two functions, used by `challenge_scripts` and by the tests:
+* `input_word_leaf` (prover, verifier and prover_prev input words): reverse script, then `swap_input_word_script` (a 4-byte swap of `prover_program_input_j`, keeping the layout `input_challenge` expects), then `input_challenge`.
+* `const_input_word_leaf` (Const input words): the word compiled into `rom_challenge` is `u32::from_le_bytes(word)` instead of `from_be_bytes`.
 
-```diff
---- a/src/program/protocols/dispute/challenge.rs
-+++ b/src/program/protocols/dispute/challenge.rs
-@@ "input" => {
-+                        let swap_input_script = swap_input_word_script();
-@@ ProgramInputType::Verifier(words, offset) | ProgramInputType::Prover(words, offset) => {
-                                         let address = base_addr + j * 4;
--                                        let mut scripts = vec![reverse_script.clone()];
-+                                        let mut scripts =
-+                                            vec![reverse_script.clone(), swap_input_script.clone()];
-                                         stack = StackTracker::new();
-                                         input_challenge(&mut stack, address);
-@@ ProgramInputType::ProverPrev(words, offset) => {
-                                         let address = base_addr + (j + offset) * 4;
--                                        let mut scripts = vec![reverse_script.clone()];
-+                                        let mut scripts =
-+                                            vec![reverse_script.clone(), swap_input_script.clone()];
-@@ ProgramInputType::Const(words, offset) => {
--                                        let value =
--                                            u32::from_be_bytes(value.as_slice().try_into()?);
-+                                        // memory words are read little-endian (emulator `load_input` + `read_mem`)
-+                                        let value =
-+                                            u32::from_le_bytes(value.as_slice().try_into()?);
-@@
-+/// The input words are signed as raw input bytes, but the program reads memory words
-+/// little-endian, so the signed word is byte-swapped before `input_challenge` compares it with the
-+/// read values. Runs after the reverse script and keeps the layout `input_challenge` expects.
-+fn swap_input_word_script() -> ScriptBuf {
-+    let mut stack = StackTracker::new();
-+    let input = stack.define(INPUT_CHALLENGE[0].1 as u32 * 2, "prover_input");
-+    let rest: Vec<_> = INPUT_CHALLENGE
-+        .iter()
-+        .skip(1)
-+        .map(|(name, size)| stack.define(*size as u32 * 2, name))
-+        .collect();
-+    let input = stack.move_var(input);
-+    let nibbles = stack.explode(input);
-+    for i in [6, 7, 4, 5, 2, 3, 0, 1] {
-+        stack.move_var(nibbles[i]);
-+    }
-+    stack.join_count(nibbles[6], 7);
-+    for var in rest {
-+        stack.move_var(var);
-+    }
-+    stack.get_script()
-+}
+The leaf order and count don't change. No emulator change is needed: `InputData.input_for_address` is already the little-endian value, so the emulator's own model of the challenge stays correct.
+
+**Alternative (not taken):** do the swap inside `bitcoin-script-riscv::input_challenge`. That also requires `execute_challenge` to push `input_for_address.swap_bytes()` (the "TODO: this should make input_wots[address]" at `challenges.rs:843`) and updating the script's input tests and fuzzers. It is more churn, for the same on-chain result.
+
+## Tests
+
+Both use `verifiers/add-test.elf`, which reads three words `a`, `b`, `c` from `.input` and halts with 0 when `a + b == c`. The input `ff000000 01000000 00010000` (`0xff + 1 == 0x100`) is only accepted when the words are read little-endian (the byte-swapped reading halts with 1), and none of its words is a palindrome. The old client tests used `11111111`, where both byte orders agree.
+
+**Leaf tests,** `rust-bitvmx-client/tests/audit_emu_013_input_byte_order.rs`. They run the emulator on that input, take every initial read of an input word from the real trace (steps 16, 18 and 21), and run the real leaves with real Schnorr and Winternitz signatures.
+
+| Test | Checks | Before the fix | After |
+|---|---|---|---|
+| `emu013_add_test_reads_input_words_little_endian` | the program accepts the input only read little-endian, and reads each word as `from_le_bytes` | passes | passes |
+| `emu013_input_leaves_match_emulator_byte_order` | `input_word_leaf` for each read: honest read → verifier loses; byte-swapped lie and 1-bit lie → verifier wins | **fails** | passes |
+| `emu013_const_input_leaves_match_emulator_byte_order` | same for `const_input_word_leaf` | **fails** | passes |
+
+```
+cargo test --release --test audit_emu_013_input_byte_order -- --nocapture
 ```
 
-No emulator change is needed: `InputData.input_for_address` is already the little-endian value, so the emulator's own model of the challenge stays correct.
+**End-to-end tests,** `rust-bitvmx-client/tests/independent.rs` (`#[ignore]`, regtest bitcoind in Docker, about 2 minutes each). The fail config replaces the step 16 read of input word 0 (`0xaa000000`, really `0x000000ff`) with its byte-swapped value `0xff000000`.
 
-**Alternative:** do the swap inside `bitcoin-script-riscv::input_challenge`. That also requires `execute_challenge` to push `input_for_address.swap_bytes()` (the "TODO: this should make input_wots[address]" at `challenges.rs:843`) and updating the script's input tests and fuzzers. It is more churn, for the same on-chain result.
+| Test | Program | Who lies | Expected winner | Before the fix |
+|---|---|---|---|---|
+| `challenge_input_byte_order_prover` | `add-test.yaml` (prover input) | the prover commits the swapped read; the verifier picks `InputData` | verifier | prover (`CHALLENGE_TO`: the leaf rejects the correct challenge) |
+| `challenge_input_byte_order_verifier` | `add-test.yaml` | the prover is honest; the verifier forces `InputData` | prover (the node rejects the challenge tx, `CHALLENGE_TO`) | verifier |
+| `challenge_const_input_byte_order_prover` | `add-test-with-const-pre.yaml` (words 0-1 const) | as above, on a Const word | verifier | prover |
+| `challenge_const_input_byte_order_verifier` | `add-test-with-const-pre.yaml` | as above, on a Const word | prover | verifier |
+
+```
+cargo test --release --test independent -- --ignored --test-threads=1 byte_order
+```
 
 ## Risks / rollout
 
 * The input leaf scripts change, so the dispute taproot changes. Existing setups are incompatible, and both parties must upgrade together. Can ship together with EMU-011 and EMU-012.
-* Add a client end-to-end test with a **non-palindromic** input. One honest-prover case where the verifier forces `InputData` is enough, and so is the current forced-`Input` test run with e.g. `01020304`.
+* The client end-to-end tests with a non-palindromic input are in place (see Tests).
 * Other protocols (cardinal, union) that pass DRP inputs need no change: the fix is inside the DRP leaves.

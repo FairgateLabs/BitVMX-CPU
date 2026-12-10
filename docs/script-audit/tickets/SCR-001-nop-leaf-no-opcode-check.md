@@ -56,7 +56,7 @@ The intended defence: "if the prover picks a leaf for an opcode that isn't in me
 * **`rom` leaf** (`challenges.rs:73`; client `challenge.rs:467-490`, the `"rom"` entry, one leaf per `.rodata` word):
   * It concerns **data reads** (`read_1`/`read_2` with `last_step == INIT` at a `.rodata` address), not the instruction fetch. The opcode is `read_pc`, never `read_1`/`read_2`.
   * The forged nop step has no reads at all, so the `rom` leaf (like `initialized`, which already covers `.rodata`) has nothing to compare.
-  * The `rom` leaves also have their own bugs: only the first quarter of `.rodata` gets a leaf, the leaf offset is in bytes instead of words, and the leaf counter can shift every later leaf. See [EMU-014](../../emulator-audit/tickets/EMU-014-client-rom-leaf-count.md). Re-enabling the `RomData` decision needs those fixed first.
+  * The `rom` leaves also have their own bugs: only the first quarter of `.rodata` gets a leaf, the leaf offset is in bytes instead of words, and the leaf counter can shift every later leaf. See [EMU-014](../../emulator-audit/tickets/EMU-014-client-rom-leaf-count.md). The EMU-014 fix removed the `rom` leaves and `ChallengeType::RomData` altogether.
 
 The same reasoning applies to SCR-002, SCR-003, SCR-004 and SCR-005: in all of them the prover's opcode and reads are the real ones, and only the leaf's acceptance is too loose. ROM/data challenges can't help; only a stricter leaf can.
 
@@ -64,7 +64,7 @@ The same reasoning applies to SCR-002, SCR-003, SCR-004 and SCR-005: in all of t
 
 File: `emulator/tests/audit_scr.rs`.
 
-`scr001_demo_opcode_and_rom_challenges_cannot_catch_it` runs `execute_challenge(Opcode)` (with the real code chunk) and `execute_challenge(RomData)` against each forged step: the verifier wins neither. Its control case: a prover that fakes the opcode (`nop` in place of `add`) is accepted by the `nop` leaf, but the `opcode` challenge wins.
+`scr001_demo_opcode_challenge_cannot_catch_it` runs `execute_challenge(Opcode)` (with the real code chunk) against each forged step: the verifier doesn't win. (Before the EMU-014 fix it also ran `execute_challenge(RomData)`, which didn't win either; that challenge type no longer exists.) Its control case: a prover that fakes the opcode (`nop` in place of `add`) is accepted by the `nop` leaf, but the `opcode` challenge wins.
 
 | Test | Kind | Result now |
 |---|---|---|
