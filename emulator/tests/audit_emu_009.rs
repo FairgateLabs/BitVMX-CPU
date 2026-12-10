@@ -9,14 +9,14 @@
 use bitcoin_script_riscv::riscv::instruction_mapping::create_verification_script_mapping;
 use bitvmx_cpu_definitions::trace::{TraceRWStep, TraceWrite};
 use emulator::{
-    constants::{REGISTERS_BASE_ADDRESS, STACK_BASE_ADDRESS, STACK_SIZE},
+    constants::REGISTERS_BASE_ADDRESS,
     executor::{
         fetcher::{execute_program, execute_step},
         utils::{FailConfiguration, FailExecute, FailOpcode, FailReads, FailWrite},
         verifier::verify_script,
     },
-    loader::program::{generate_rom_commitment, load_elf, Program, Section},
-    EmulatorError, ExecutionResult,
+    loader::program::{load_elf, Program, Section},
+    ExecutionResult,
 };
 
 const HELLO: &str = "../docker-riscv32/riscv32/build/hello-world.elf";
@@ -32,50 +32,6 @@ fn run(program: &mut Program, trace_list: Option<Vec<u64>>, limit: u64, fail: Fa
         program, vec![], ".input", false, &None, Some(limit), true, false, false, false, false,
         false, trace_list, None, fail, false,
     )
-}
-
-// ---------------------------------------------------------------------------------------------
-// Item 1: generate_rom_commitment
-// ---------------------------------------------------------------------------------------------
-
-#[test]
-fn demo_item1_rom_commitment_errors_on_code_sections() {
-    let program = load_elf(HELLO, false).unwrap();
-    let res = generate_rom_commitment(&program);
-    println!("generate_rom_commitment(hello-world) = {:?}", res.as_ref().map(|r| r.code.len()));
-    assert!(matches!(
-        res,
-        Err(EmulatorError::ExecutionError(ExecutionResult::ReadFromExecuteOnlySection))
-    ));
-}
-
-#[test]
-#[ignore = "EMU-009: fails until fixed"]
-fn expected_item1_rom_commitment_succeeds_for_hello_world() {
-    let program = load_elf(HELLO, false).unwrap();
-    let rom = generate_rom_commitment(&program).expect("rom commitment must succeed");
-    assert!(!rom.code.is_empty());
-    assert_eq!(rom.entrypoint, program.pc.get_address());
-    // every committed opcode must equal what the executor fetches
-    for c in &rom.code {
-        assert_eq!(program.read_instruction(c.address).unwrap(), c.opcode);
-    }
-}
-
-/// Related: the registers pseudo-section (non-code, non-initialized, SP != 0) is reported
-/// as a zero-initialized range in the ROM commitment (same root cause as EMU-002).
-#[test]
-#[ignore = "EMU-009: fails until fixed"]
-fn expected_item1_rom_commitment_zero_ranges_exclude_registers() {
-    let mut program = Program::new(0x1000, REGISTERS_BASE_ADDRESS, STACK_BASE_ADDRESS + STACK_SIZE);
-    program.add_section(Section::new("registers", REGISTERS_BASE_ADDRESS, 34 * 4, false, true, true));
-    program.add_section(Section::new("bss", 0x2000, 16, false, true, false));
-    let rom = generate_rom_commitment(&program).unwrap();
-    println!("zero_initialized = {:x?}", rom.zero_initialized);
-    assert!(
-        !rom.zero_initialized.iter().any(|(s, _)| *s == REGISTERS_BASE_ADDRESS),
-        "registers section reported as zero-initialized"
-    );
 }
 
 // ---------------------------------------------------------------------------------------------

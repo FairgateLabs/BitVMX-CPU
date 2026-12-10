@@ -20,15 +20,13 @@ There are two subfolders: `compliance` which have the code necessary to create t
 
 ## Emulator 
 
-The emulator has three main command that can be listed using the cli help
+The emulator has two main commands that can be listed using the cli help
 `cargo run --release -p emulator help`
 
 The options are:
 - execute: That is used to execute the compiled binaries to generate traces and check the result of the execution for a given input.
 
 - instruction-mapping: This is a helper method used to produce all the bitcoin scripts that are necessary to challenge every RISCV opcode.
-
-- generate-rom-commitment: This method is used to generate the data that needs to be agreed by the two parties and are dependent on the program. One part contains the program opcodes, and the other contains any other constand data that might be necessary to challenge on-chain and define the behavior of the program.
 
 
 ### Running an example:
@@ -57,10 +55,6 @@ Debug:
 To generate the bitcoin script mapping for every RISCV opcode just run:  
 `cargo run -p emulator -- instruction-mapping`
 The result will be a little unreadable as it generates the hexdump of the bitcoin script code for every opcode (+ some extra for microinstructions needed for some of the opcodes)
-
-### Generate program commitment
-To generate the ROM commitments use the following command:   
-`cargo run -p emulator -- generate-rom-commitment --elf docker-riscv32/riscv32/build/hello-world.elf`
 
 ## Advanced commands 
 

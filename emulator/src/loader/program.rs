@@ -1,8 +1,5 @@
 use std::cmp::Ordering;
 
-use bitcoin_script_riscv::riscv::instruction_mapping::{
-    get_key_from_instruction_and_micro, get_required_microinstruction,
-};
 use bitvmx_cpu_definitions::{
     constants::LAST_STEP_INIT,
     memory::{Chunk, MemoryAccessType, SectionDefinition},
@@ -813,86 +810,6 @@ pub fn load_elf(fname: &str, show_sections: bool) -> Result<Program, EmulatorErr
     program.generate_sections_definitions();
 
     Ok(program)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Code {
-    pub address: u32,
-    pub micro: u8,
-    pub opcode: u32,
-    pub key: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RomCommitment {
-    pub entrypoint: u32,
-    pub code: Vec<Code>,
-    pub constants: Vec<(u32, u32)>,        //address, data
-    pub zero_initialized: Vec<(u32, u32)>, //start, size
-}
-
-pub fn generate_rom_commitment(program: &Program) -> Result<RomCommitment, EmulatorError> {
-    let mut rom_commitment = RomCommitment {
-        entrypoint: program.pc.get_address(),
-        code: Vec::new(),
-        constants: Vec::new(),
-        zero_initialized: Vec::new(),
-    };
-
-    for section in &program.sections {
-        if section.is_code {
-            for i in 0..section.size / 4 {
-                let position = section.start + i * 4;
-                let data = program.read_mem(position, false)?;
-
-                let instruction = riscv_decode::decode(data).unwrap_or_else(|_| {
-                    panic!(
-                        "code section with undecodeable instruction: 0x{:08x} at position: 0x{:08x}",
-                        data, position
-                    )
-                });
-                let micros = get_required_microinstruction(&instruction);
-                for micro in 0..micros {
-                    let key = get_key_from_instruction_and_micro(&instruction, micro);
-                    info!(
-                        "PC: 0x{:08x} Micro: {} Opcode: 0x{:08x} Key: {}",
-                        position, micro, data, key
-                    );
-                    rom_commitment.code.push(Code {
-                        address: position,
-                        micro,
-                        opcode: data,
-                        key,
-                    });
-                }
-            }
-        }
-    }
-    for section in &program.sections {
-        if !section.is_code && section.initialized {
-            for i in 0..section.size / 4 {
-                let position = section.start + i * 4;
-                let data = program.read_mem(position, false)?;
-                info!("Address: 0x{:08x} value: 0x{:08x}", position, data);
-                rom_commitment.constants.push((position, data));
-            }
-        }
-    }
-    for section in &program.sections {
-        if !section.is_code && !section.initialized {
-            info!(
-                "Zero initialized range: start: 0x{:08x} size: 0x{:08x}",
-                section.start, section.size
-            );
-            rom_commitment
-                .zero_initialized
-                .push((section.start, section.size));
-        }
-    }
-
-    info!("Entrypoint: 0x{:08x}", program.pc.get_address());
-
-    Ok(rom_commitment)
 }
 
 #[cfg(test)]

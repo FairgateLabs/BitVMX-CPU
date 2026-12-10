@@ -16,7 +16,7 @@ use emulator::{
         fetcher::execute_program,
         utils::{FailConfiguration, FailExecute, FailOpcode, FailReads, FailWrite},
     },
-    loader::program::{generate_rom_commitment, load_elf, Program},
+    loader::program::{load_elf, Program},
     EmulatorError, ExecutionResult,
 };
 use hex::FromHex;
@@ -295,17 +295,6 @@ enum Commands {
     ///Generate the instruction mapping
     InstructionMapping,
 
-    ///Generate the ROM commitment
-    GenerateRomCommitment {
-        /// ELF file to load
-        #[arg(short, long, value_name = "FILE")]
-        elf: String,
-
-        /// Show sections
-        #[arg(long)]
-        sections: bool,
-    },
-
     ///Execute ELF file
     Execute {
         /// Outputs the trace
@@ -449,10 +438,6 @@ fn main() -> Result<(), EmulatorError> {
                     requires_witness
                 );
             }
-        }
-        Some(Commands::GenerateRomCommitment { elf, sections }) => {
-            let program = load_elf(elf, *sections)?;
-            generate_rom_commitment(&program)?;
         }
         Some(Commands::Execute {
             elf,
