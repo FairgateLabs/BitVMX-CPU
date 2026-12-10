@@ -2091,9 +2091,9 @@ mod tests {
         // signed division by 0
         test_division_aux(100, 0, -1, 100, true);
         // unsigned division by 0
-        test_division_aux(100, 0, std::u32::MAX as i32, 100, false);
+        test_division_aux(00, 0, u32::MAX as i32, 100, false);
         // overflow
-        test_division_aux(std::i32::MIN, -1, std::i32::MIN, 0, true);
+        test_division_aux(i32::MIN, -1, i32::MIN, 0, true);
 
         test_division_aux(100, -6, -16, 4, true);
         test_division_aux(-100, 6, -16, -4, true);
@@ -3270,7 +3270,7 @@ mod tests {
         fn fuzz_var_to_number() {
             fuzz_generic_and_catch_panics(
                 "var_to_number",
-                |rng| -> u32 { rng.random_range(0..std::i32::MAX as u32) },
+                |rng| -> u32 { rng.random_range(0..i32::MAX as u32) },
                 |input| -> bool { var_to_number_aux(input) },
             );
         }
