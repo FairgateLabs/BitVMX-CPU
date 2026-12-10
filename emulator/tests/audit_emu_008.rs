@@ -2,8 +2,8 @@
 //! halt / error / `max_steps`, even after the last requested step was recorded.
 //!
 //! Tests:
-//! * `emu008_trace_list_query_stops_after_last_requested_step` (BUG test, ignored
-//!   until fixed): a query for step 10 of a long-running program must not run
+//! * `emu008_trace_list_query_stops_after_last_requested_step` (BUG test, passes
+//!   since the fix): a query for step 10 of a long-running program must not run
 //!   the program up to `max_steps`.
 //! * `emu008_trace_list_semantics_hello_world` (regression guard, passes before
 //!   and after the fix): traces/hashes/padding obtained in trace-list mode equal
@@ -90,7 +90,6 @@ fn run_steps(limit: u64) -> (ExecutionResult, u64, Duration) {
 /// BUG test: a step query (trace_list = [10]) must stop once step 10 has been recorded.
 /// Fails today: execute_program continues to `max_steps` (or halt).
 #[test]
-#[ignore = "EMU-008: fails until fixed"]
 fn emu008_trace_list_query_stops_after_last_requested_step() {
     let max_steps = 2_000_000;
     let (def, dir) = zk_program_definition("stops", max_steps);
