@@ -61,12 +61,6 @@ pub enum ChallengeType {
         read_selector: u32,
         sections: Option<SectionDefinition>,
     },
-    RomData {
-        prover_read_1: TraceRead,
-        prover_read_2: TraceRead,
-        address: u32,
-        input_for_address: u32,
-    },
     AddressesSections {
         prover_read_1: TraceRead,
         prover_read_2: TraceRead,

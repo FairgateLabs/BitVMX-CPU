@@ -888,20 +888,6 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
 
             uninitialized_challenge(&mut stack, sections.as_ref().unwrap());
         }
-        ChallengeType::RomData {
-            prover_read_1,
-            prover_read_2,
-            address,
-            input_for_address,
-        } => {
-            stack.number_u32(prover_read_1.address);
-            stack.number_u32(prover_read_1.value);
-            stack.number_u64(prover_read_1.last_step);
-            stack.number_u32(prover_read_2.address);
-            stack.number_u32(prover_read_2.value);
-            stack.number_u64(prover_read_2.last_step);
-            rom_challenge(&mut stack, *address, *input_for_address);
-        }
         ChallengeType::AddressesSections {
             prover_read_1,
             prover_read_2,

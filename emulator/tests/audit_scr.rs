@@ -399,13 +399,14 @@ fn scr001_demo_ecall_leaf_accepts_any_instruction_as_nop() {
     }
 }
 
-/// The verifier's `opcode` leaf (ROM code chunk) and `rom` leaf (`.rodata` data) cannot catch the
-/// SCR-001 forgery: the forged trace carries the REAL opcode of the ROM (only the leaf the prover
-/// picked ignores it), and it has no reads. Control: if the prover instead fakes the opcode (e.g.
+/// The verifier's `opcode` leaf (ROM code chunk) cannot catch the SCR-001 forgery: the forged
+/// trace carries the REAL opcode of the ROM (only the leaf the prover picked ignores it). (There
+/// is no `rom` data challenge any more, EMU-014; it couldn't catch it either, the forged trace has
+/// no reads.) Control: if the prover instead fakes the opcode (e.g.
 /// claims `nop` where the ROM has `add`), the `nop` leaf accepts it too, but then the `opcode`
 /// challenge wins, which is the mechanism that protects against a wrong opcode.
 #[test]
-fn scr001_demo_opcode_and_rom_challenges_cannot_catch_it() {
+fn scr001_demo_opcode_challenge_cannot_catch_it() {
     let rodata_word = 0x1234_5678;
     let rom = |opcode: u32| Chunk { base_addr: CODE, data: vec![opcode, 0] };
     for (name, opcode, regs) in scr001_cases() {
@@ -418,15 +419,9 @@ fn scr001_demo_opcode_and_rom_challenges_cannot_catch_it() {
             chunk_index: 0,
             chunk: Some(rom(opcode)),
         };
-        let rom_challenge = ChallengeType::RomData {
-            prover_read_1: forged.read_1.clone(),
-            prover_read_2: forged.read_2.clone(),
-            address: DATA,
-            input_for_address: rodata_word,
-        };
-        let (op_wins, rom_wins) = (execute_challenge(&opcode_challenge), execute_challenge(&rom_challenge));
-        println!("{}: forged nop step (real opcode 0x{:08x}): opcode challenge wins = {}, rom challenge wins = {}", name, opcode, op_wins, rom_wins);
-        assert!(!op_wins && !rom_wins);
+        let op_wins = execute_challenge(&opcode_challenge);
+        println!("{}: forged nop step (real opcode 0x{:08x}): opcode challenge wins = {}", name, opcode, op_wins);
+        assert!(!op_wins);
     }
 
     // control: a faked opcode is accepted by the nop leaf but caught by the opcode challenge
