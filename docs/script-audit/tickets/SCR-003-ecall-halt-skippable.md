@@ -1,6 +1,6 @@
 # SCR-003: `ecall` chooses halt or nop from a read that is not bound to a7, so a real halt can be skipped
 
-* **Status:** Fixed (script: `op_ecall_continue`; emulator: non-halt `ecall` records the a7 read), not committed yet. Confirmed before the fix against the real mapping scripts.
+* **Status:** Fixed (script: `op_ecall_continue`; emulator: non-halt `ecall` records the a7 read) in `c2a3f28` (`claudeaudit`). Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. Every program ends in an `ecall` halt. A lying prover can prove the halt step as "continue at pc + 4" and fork its hash chain there. This works whatever the exit code is (e.g. `exit(1)`).
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs:85-162` (`op_ecall`).

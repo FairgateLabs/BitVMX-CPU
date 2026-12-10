@@ -77,11 +77,11 @@ mem_witness(2) read_1_add(8) read_1_value(8) read_2_add(8) read_2_value(8) read_
 
 | Ticket | Summary | Who wins | Verdict | Severity |
 |---|---|---|---|---|
-| [SCR-001](tickets/SCR-001-nop-leaf-no-opcode-check.md) | The `nop` leaf, and the `ecall` leaf's non-halt branch, never check the opcode: **any** instruction can be proven as "no write, pc+4". | Lying prover | **Fixed** (CPU, not committed yet) | Critical |
-| [SCR-002](tickets/SCR-002-rd-zero-write-x0.md) | ALU, `lui`/`auipc` and `lw_2`/`lw_3` leaves accept `rd = x0`. A `nop` (`addi x0,x0,0`) can be proven both as a nop and as "write x0". | Lying prover | **Fixed** (CPU, not committed yet) | Critical |
-| [SCR-003](tickets/SCR-003-ecall-halt-skippable.md) | `ecall` picks halt or nop from `read_1_value`, which the nop branch never binds to a7 (the prover can report a true read of another register). A real halt (e.g. `exit(1)`) can be proven as "continue at pc+4". | Lying prover | **Fixed** (script + emulator, not committed yet) | Critical |
-| [SCR-004](tickets/SCR-004-write-micro-high-nibble.md) | The client strip script drops the high nibble of `prover_write_micro` without checking it. That nibble is hashed, so a prover can fork its hash chain on any step. | Lying prover | **Fixed** (client, not committed yet) | Critical |
-| [SCR-005](tickets/SCR-005-divu-remu-wraparound.md) | `divu`/`remu`: `div_check` subtracts mod 2^32. When `divisor > 2^31 + dividend/2`, the result `q=1`, `r=dividend-divisor` is accepted. | Lying prover | **Fixed** (CPU, not committed yet) | High |
+| [SCR-001](tickets/SCR-001-nop-leaf-no-opcode-check.md) | The `nop` leaf, and the `ecall` leaf's non-halt branch, never check the opcode: **any** instruction can be proven as "no write, pc+4". | Lying prover | **Fixed** (`c2a3f28`) | Critical |
+| [SCR-002](tickets/SCR-002-rd-zero-write-x0.md) | ALU, `lui`/`auipc` and `lw_2`/`lw_3` leaves accept `rd = x0`. A `nop` (`addi x0,x0,0`) can be proven both as a nop and as "write x0". | Lying prover | **Fixed** (`c2a3f28`) | Critical |
+| [SCR-003](tickets/SCR-003-ecall-halt-skippable.md) | `ecall` picks halt or nop from `read_1_value`, which the nop branch never binds to a7 (the prover can report a true read of another register). A real halt (e.g. `exit(1)`) can be proven as "continue at pc+4". | Lying prover | **Fixed** (script + emulator, `c2a3f28`) | Critical |
+| [SCR-004](tickets/SCR-004-write-micro-high-nibble.md) | The client strip script drops the high nibble of `prover_write_micro` without checking it. That nibble is hashed, so a prover can fork its hash chain on any step. | Lying prover | **Fixed** (client `a3d0e61`) | Critical |
+| [SCR-005](tickets/SCR-005-divu-remu-wraparound.md) | `divu`/`remu`: `div_check` subtracts mod 2^32. When `divisor > 2^31 + dividend/2`, the result `q=1`, `r=dividend-divisor` is accepted. | Lying prover | **Fixed** (`c2a3f28`) | High |
 | [SCR-006](tickets/SCR-006-read-value-ignores-witness.md) | `read_value` (and the other read leaves) ignore `mem_witness`. An unused read (`0, 0, last_step 0`) "conflicts" with any step that does not write (write address 0). | Malicious verifier | Confirmed; fix proposed (not validated) | Critical |
 | [SCR-007](tickets/SCR-007-minor-issues.md) | Minor: panics in `get_key_*`, RV64 shift encodings, unchecked micro/selection nibbles, halt rules, the store `ADD`, the TODOs. | | Mixed | Low / Info |
 
@@ -108,7 +108,7 @@ Severity rule (same as the EMU audit): if a party can win a dispute it should lo
 
 ## 7. Rollout notes
 
-* Applied: [`patches/SCR-001-002-003.diff`](patches/SCR-001-002-003.diff) and [`patches/SCR-005.diff`](patches/SCR-005.diff) were applied as is in `BitVMX-CPU`; the SCR-004 fix (diff in its ticket) in `rust-bitvmx-client`. Not committed yet.
+* Applied: [`patches/SCR-001-002-003.diff`](patches/SCR-001-002-003.diff) and [`patches/SCR-005.diff`](patches/SCR-005.diff) were applied as is in `BitVMX-CPU`; the SCR-004 fix (diff in its ticket) in `rust-bitvmx-client`. Commits: CPU `c2a3f28`, client `a3d0e61` (both on `claudeaudit`).
 
 * Every fix except SCR-006's CPU-only alternative changes the dispute taproot leaves. Ship them in the same coordinated version bump as EMU-011/012/013/014 and EMU-003. Existing dispute setups become incompatible.
 * SCR-003 also changes the emulator trace of non-halt `ecall` steps: `read_1` becomes the a7 register read. Reads are not hashed, so hashes, checkpoints and n-ary searches don't change. Prover and verifier must still run the same emulator version.

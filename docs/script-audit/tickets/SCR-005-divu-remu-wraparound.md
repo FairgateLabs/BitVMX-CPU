@@ -1,6 +1,6 @@
 # SCR-005: `divu` / `remu` accept a wrong result when the divisor is greater than 2^31 + dividend / 2
 
-* **Status:** Fixed (`div_check` asserts `divisor * quotient <= dividend`), not committed yet. Confirmed before the fix against the real mapping scripts and the direct scripts.
+* **Status:** Fixed (`div_check` asserts `divisor * quotient <= dividend`) in `c2a3f28` (`claudeaudit`). Confirmed before the fix against the real mapping scripts and the direct scripts.
 * **Severity:** High. A lying prover can prove a wrong `divu`/`remu` result and win the dispute.
   * It needs the program to execute `divu`/`remu` with `divisor > 2^31 + dividend / 2`.
   * That is common in 64-bit division routines (`__udivdi3`, `__umoddi3`, Knuth's algorithm D), which normalize the divisor so that its top bit is set.

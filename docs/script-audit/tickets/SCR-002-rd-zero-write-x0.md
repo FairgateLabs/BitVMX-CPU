@@ -1,6 +1,6 @@
 # SCR-002: Instruction leaves accept `rd = x0`, so a `nop` can also be proven as "write x0"
 
-* **Status:** Fixed (`verify_rd_not_zero` in the ALU, `lui`/`auipc` and load micro 2/3 leaves), not committed yet. Confirmed before the fix against the real mapping scripts.
+* **Status:** Fixed (`verify_rd_not_zero` in the ALU, `lui`/`auipc` and load micro 2/3 leaves) in `c2a3f28` (`claudeaudit`). Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. A lying prover can fork its hash chain on any `nop` (`addi x0, x0, 0`) and prove that step. `nop`s appear in practically every compiled program, as alignment padding and in compiler output.
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs`: `op_arithmetic_imm` (`:415`), `op_arithmetic` (`:501`) and `op_upper` (`:703`) compute `write_add = base + rd` without checking `rd != 0`.

@@ -1,6 +1,6 @@
 # SCR-004: The EXECUTE leaf drops the high nibble of `prover_write_micro`, but that nibble is hashed
 
-* **Status:** Fixed in the client (the strip script asserts that the high nibble of both micro bytes is zero), not committed yet. Confirmed before the fix on the real EXECUTE leaf with real Schnorr and Winternitz signatures.
+* **Status:** Fixed in the client (the strip script asserts that the high nibble of both micro bytes is zero) in client `a3d0e61` (`claudeaudit`). Confirmed before the fix on the real EXECUTE leaf with real Schnorr and Winternitz signatures.
 * **Severity:** Critical. A lying prover can fork its hash chain on **any** step and prove that step, by changing only the micro's high nibble (e.g. `0x00` → `0x10`). It wins every dispute.
 * **Area:**
   * `rust-bitvmx-client/src/program/protocols/dispute/mod.rs` (`get_reverse_and_strip_scripts`, "TODO: This is a workaround to remove one nibble from the micro instructions").

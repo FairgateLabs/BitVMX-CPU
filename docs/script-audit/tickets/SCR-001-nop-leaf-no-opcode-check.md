@@ -1,6 +1,6 @@
 # SCR-001: The `nop` leaf (and the `ecall` leaf's non-halt branch) never checks the opcode
 
-* **Status:** Fixed (`verify_nop_opcode` in the `nop` leaf, `op_ecall_continue` in the `ecall` leaf), not committed yet. Confirmed before the fix against the real mapping scripts.
+* **Status:** Fixed (`verify_nop_opcode` in the `nop` leaf, `op_ecall_continue` in the `ecall` leaf) in `c2a3f28` (`claudeaudit`). Confirmed before the fix against the real mapping scripts.
 * **Severity:** Critical. A lying prover can prove **any** instruction as "no write, pc + 4". It wins every dispute.
 * **Area:**
   * `bitcoin-script-riscv/src/riscv/instructions.rs:57-80` (`op_nop`): it verifies `mem_witness == default`, then `move_and_drop(opcode)`.
