@@ -1,8 +1,8 @@
 # Emulator / DRP audit: handover
 
-State as of 2026-10-02. Nothing has been applied to production code: every fix exists only as a diff in its ticket, plus tests that prove the bug and, where noted, the fix.
+State as of 2026-12-10. Every EMU ticket (EMU-001 to EMU-014) is fixed or closed on the `claudeaudit` branches of `BitVMX-CPU` and `rust-bitvmx-client`. The script-audit findings (SCR-001 to SCR-007, `docs/script-audit/`) are still open.
 
-Update 2026-10-05: the fixes are also available as validated, `git apply`-able diffs in [`patches/`](patches/) (see README section 9).
+History: until 2026-10-05 the fixes only existed as diffs in the tickets and in [`patches/`](patches/). They have since been applied as the commits listed below, some with a different design from the patch (EMU-003). The diffs in `patches/` and the status column of README section 8 are therefore out of date.
 
 ## Where things are
 
@@ -10,48 +10,53 @@ Update 2026-10-05: the fixes are also available as validated, `git apply`-able d
 |---|---|
 | Architecture / protocol reference + ticket index | `BitVMX-CPU/docs/emulator-audit/README.md` |
 | Which client (`rust-bitvmx-client` `dispute/*`) checks mitigate which ticket | `BitVMX-CPU/docs/emulator-audit/client-mitigations.md` |
-| Tickets (bug, evidence, test, proposed diff, risks) | `BitVMX-CPU/docs/emulator-audit/tickets/EMU-001..014*.md` |
-| Validated patches (CPU + client) | `BitVMX-CPU/docs/emulator-audit/patches/*.diff` |
+| Tickets (bug, evidence, tests, fix) | `BitVMX-CPU/docs/emulator-audit/tickets/EMU-001..014*.md` |
+| Original proposed patches (superseded by the commits) | `BitVMX-CPU/docs/emulator-audit/patches/*.diff` |
 | Emulator-side tests | `BitVMX-CPU/emulator/tests/audit_emu_0NN.rs` (EMU-010's tests are in `audit_emu_005.rs`) |
-| Client-side test | `rust-bitvmx-client/tests/audit_emu_013_input_byte_order.rs` |
-| Branch | `claudeaudit` in both `BitVMX-CPU` and `rust-bitvmx-client` (this file may still be uncommitted) |
+| Client-side tests | `rust-bitvmx-client/tests/audit_emu_013_input_byte_order.rs`, `audit_emu_014_challenge_leaf_starts.rs`, and the EMU-003 / EMU-013 end-to-end tests in `tests/independent.rs` |
+| Branch | `claudeaudit` in both repos. Nothing is pushed: CPU is ahead of `origin/claudeaudit`, the client branch has no upstream. |
+
+## Status
+
+| Ticket | Severity | Status | Commits |
+|---|---|---|---|
+| EMU-001 checkpoint-step trace is empty | High | Fixed | CPU `fed1b97`, test `52f30ce` |
+| EMU-002 registers counted as zero memory | Critical | Fixed by EMU-012 | CPU `b8e89a2` |
+| EMU-003 read `last_step = 0` | High | Fixed, with a different design from `patches/EMU-003*.diff`: unused reads carry `LAST_STEP_INIT`, and the client's EXECUTE leaves reject a read `last_step` of 0, so such a trace can't be published | CPU `d01db99`, `1466601`, `c9a8627`; client `a78512e` (adds e2e `challenge_read_last_step_zero_prover`) |
+| EMU-004 `last_step == max_steps` with power-of-two `max_steps` | Medium | Fixed (`nary_def(max_steps + 1)`, claim range check) | CPU `cdfd345` |
+| EMU-005 padding after halt | Low | Benign; the related bug is EMU-010 | CPU `acab85d` (test header) |
+| EMU-006 exact-fill input section panic, PROGBITS input | Medium | Fixed | CPU `b8e89a2` |
+| EMU-007 oversized input | Low | Fixed (`InputTooLarge`) | CPU `085bb26` |
+| EMU-008 no early exit in step queries | Medium (liveness) | Fixed | CPU `17ff1a6` |
+| EMU-009 minor | Low | Item 1: `generate_rom_commitment` removed. Items 2-5 fixed. Item 6 refuted. | CPU `d7efa3d`, `41d370e` |
+| EMU-010 read search pulled to the conflict step | High | Fixed | CPU `21ce10e`, `acab85d` |
+| EMU-011 `get_chunks` `base_addr` in words | Critical | Fixed | CPU `b8e89a2` |
+| EMU-012 registers as initialized data | Critical | Fixed | CPU `b8e89a2` |
+| EMU-013 client input leaves, wrong byte order | Critical | Fixed in the client | client `433ba79`; CPU docs `1236b0b` |
+| EMU-014 client `rom` leaves, leaf counter shift | Medium (latent) | Fixed: `rom` leaves and `ChallengeType::RomData` removed, leaf starts from `challenge_leaf_script.len()` | client `a76c67c`; CPU `28befa8` |
 
 ## Test conventions
 
-* `#[ignore = "EMU-0NN: fails until fixed"]`: asserts the correct behaviour. It fails today and must pass once the fix is applied. Run it with `--include-ignored`.
-* `demo_*` / `emu0NN_demo_*`: demonstrates the bug and passes today. Delete it, or flip it, when the fix lands (it will start failing).
-* `#[should_panic]` demos only panic in debug builds, because they rely on overflow checks.
+* `#[ignore = "EMU-0NN: fails until fixed"]`: asserts the correct behaviour; un-ignored once the fix landed. `#[ignore]` with another reason (e.g. "slow") is kept on purpose.
+* `demo_*` / `emu0NN_demo_*`: demonstrates the bug. Deleted or flipped when the fix landed.
 * Commands:
-  * CPU: `cargo test -p emulator --test audit_emu_0NN -- --nocapture --include-ignored` (from `BitVMX-CPU/`).
-  * Client: `cargo test --release --test audit_emu_013_input_byte_order -- --nocapture --include-ignored` (from `rust-bitvmx-client/`; builds against the local workspace through `.cargo/config.toml` path overrides).
+  * CPU: `cargo test --release -p emulator --test audit_emu_0NN -- --nocapture` (from `BitVMX-CPU/`).
+  * Client leaf tests: `cargo test --release --test audit_emu_013_input_byte_order --test audit_emu_014_challenge_leaf_starts` (from `rust-bitvmx-client/`; builds against the local workspace through the path overrides in the workspace `.cargo/config.toml`).
+  * Client end-to-end tests (regtest bitcoind in Docker, ~2 min each, run one at a time): `cargo test --release --test independent -- --ignored --test-threads=1 byte_order`. They need `BitVMX-CPU/target/release/emulator(.exe)` built from the current tree.
 * Some emulator tests write checkpoints under `%TEMP%/bitvmx-audit-emu-0NN/`.
-
-## Status by priority
-
-| Ticket | Severity | Status | Next action |
-|---|---|---|---|
-| EMU-013 client input leaves, wrong byte order | **Critical** | Confirmed on the real leaf scripts with real WOTS signatures. Client-only fix validated. | Apply the diff in `challenge.rs`. Add a client e2e test with a non-palindromic input. |
-| EMU-011 `get_chunks` `base_addr` in words | **Critical** | Fix validated (scratch copy + full regression) | Apply the one-line fix. Delete the `emu011_demo_*` tests. |
-| EMU-002 → **EMU-012** registers counted as zero memory | **Critical** | EMU-012 fix validated (no regressions) | Apply EMU-012, not EMU-002's own proposal. Merge it with the EMU-006 diff (same function). |
-| EMU-001 checkpoint-step trace is empty | High | Confirmed, diff in ticket | Apply. Only programs with more than 50M steps are affected. |
-| EMU-003 read `last_step = 0` | High | Confirmed. The client does **not** block it. | Needs a script change: a `future_read` leaf with `prover_mem_witness`. |
-| EMU-010 read search pulled to the conflict step | High | Confirmed, diff in EMU-005 | Apply. |
-| EMU-004 `last_step == max_steps` with power-of-two `max_steps` | Medium | Confirmed | Fix in the CPU (`nary_def(max_steps + 1)`), or make the client COMMITMENT check strict (`<`). |
-| EMU-006 exact-fill input section panic, PROGBITS input | Medium | Confirmed | Apply, merged with EMU-012. |
-| EMU-008 no early exit in step queries | Medium (liveness) | Confirmed | Apply the early `break`. |
-| EMU-014 client `rom` leaves (dead code, leaf counter can shift) | Medium (latent) | Code reading only | Remove the `rom` leaves. Derive leaf starts from `challenge_leaf_script.len()`. |
-| EMU-005, EMU-007, EMU-009 | Low | See tickets | Robustness only. |
 
 ## Rollout notes
 
-* EMU-011, EMU-012, EMU-013, EMU-014 and EMU-003 all change the dispute taproot leaves.
-  * Ship them together in one coordinated version bump (CPU tag + client).
+* EMU-003, EMU-004 (power-of-two `max_steps`), EMU-006, EMU-011/012, EMU-013 and EMU-014 change the dispute taproot leaves or the committed program data.
+  * They must ship together in one coordinated CPU + client release.
   * Existing dispute setups are incompatible after the change.
-* EMU-006 and EMU-012 both edit `get_uninitialized_ranges`; merge them by hand.
-* EMU-012 follow-up: `generate_rom_commitment` should also skip `section.registers`. This is EMU-009 item 1; it's not used by the client.
+* EMU-003 needs both sides: the CPU change (`LAST_STEP_INIT` for unused reads) and the client change (EXECUTE leaves reject 0). With only the client change, honest EXECUTE leaves fail.
+* `ChallengeType::RomData` is gone from `bitvmx-cpu-definitions`. Anything outside this workspace that deserializes `ChallengeType` no longer accepts it (nothing in the workspace produced it).
 
-## Open questions
+## Open items
 
+* Ticket status lines of EMU-001 to EMU-012, README section 8's status column and section 9 (patches) still describe the pre-fix state.
 * EMU-011: the external report counts about 950 code chunks for `zkverifier-new-mul.elf`, but we count 1773. Check which ELF build the report used.
 * EMU-001's consequence in the client (no EXECUTE tx, because opcode 0 doesn't decode) was found by reading the code, not by running it.
-* EMU-014 has no executable test. One would need a `ProgramContext` to call `challenge_scripts`.
+* EMU-014 has no end-to-end test. The closest one would force an `initialized` challenge on a program whose `.rodata` has a multiple of 4 words (`audit_emu_014_challenge_leaf_starts.rs` builds such a copy of `add-test.elf`).
+* Script audit (SCR-001 to SCR-007): see `docs/script-audit/README.md`. None of the fixes is applied.
