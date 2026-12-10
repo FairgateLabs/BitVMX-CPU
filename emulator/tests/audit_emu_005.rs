@@ -217,7 +217,6 @@ fn emu005_verifier_conflict_step_decision_independent_of_padding() {
 /// `choose_segment` counts mismatches after the conflict step (see ticket,
 /// "Related finding"); it passes with the proposed fix.
 #[test]
-#[ignore = "EMU-005: fails until fixed"]
 fn emu005_verifier_read_value_decision_independent_of_padding() {
     let nd = ProgramDefinition::from_config(HELLO_YAML).unwrap().nary_def();
     let mut checked = 0;
@@ -412,7 +411,6 @@ fn emu005_related_read_value_prover_honest_in_second_search() {
 
 /// A consistent cheating prover (same lie in both searches) must still lose.
 #[test]
-#[ignore = "EMU-005: fails until fixed"]
 fn emu005_related_read_value_consistent_cheating_prover_loses() {
     let (c, ok) = run_read_value_dispute("rv-consistent", fail_read_1(), fail_read_1());
     assert!(!matches!(c, ChallengeType::No), "verifier found no challenge: {c:?}");

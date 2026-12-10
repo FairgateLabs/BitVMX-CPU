@@ -220,6 +220,14 @@ pub fn choose_segment(
         0
     };
     for i in 0..prover_hashes.hashes.len() {
+        if nary_type == NArySearchType::ReadValueChallenge {
+            // Hashes after the (agreed) conflict step are expected to differ, or are
+            // padding past the halt step: they must not steer the read-value search (EMU-005).
+            let step = nary_defs.step_from_base_and_bits(round, base_step, (i + 1) as u32);
+            if step > conflict_step.unwrap() {
+                break;
+            }
+        }
         let prover_hash = &prover_hashes.hashes[i];
         let my_hash = &my_hashes.hashes[i];
         if prover_hash != my_hash {
