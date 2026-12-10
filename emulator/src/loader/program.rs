@@ -212,9 +212,13 @@ impl Program {
         if !input.is_empty() && self.step == 0 {
             if let Some(section) = self.find_section_by_name_mut(input_section_name) {
                 let input_as_u32 = vec_u8_to_vec_u32(&input, little_endian);
-                for (i, byte) in input_as_u32.iter().enumerate() {
-                    section.data[i] = *byte;
+                if input_as_u32.len() > section.data.len() {
+                    return Err(ExecutionResult::InputTooLarge(
+                        input.len() as u64,
+                        section.size,
+                    ));
                 }
+                section.data[..input_as_u32.len()].copy_from_slice(&input_as_u32);
             } else {
                 return Err(ExecutionResult::SectionNotFound(
                     input_section_name.to_string(),

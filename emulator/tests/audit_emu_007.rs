@@ -2,9 +2,8 @@
 //! does not fit in the input section.
 //!
 //! Test kinds:
-//! * `demo_*`     : demonstrate the current (buggy) behavior; they PASS today.
-//! * `expected_*` : assert the correct behavior; they FAIL today and are
-//!                  `#[ignore]`d until the fix lands.
+//! * `expected_*` : assert the correct behavior (pass since the fix; the
+//!                  `demo_*` panic tests were removed with it).
 //! * `doc_*`      : document related, currently-correct semantics (pass).
 //!
 //! Run: cargo test -p emulator --test audit_emu_007 -- --nocapture --include-ignored
@@ -46,55 +45,10 @@ fn temp_dir(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Demonstrations of the bug (pass today)
+// Expected behavior (pass since the fix)
 // ---------------------------------------------------------------------------
 
 #[test]
-#[should_panic(expected = "index out of bounds")]
-fn demo_load_input_oversized_panics() {
-    let mut program = load();
-    let (_, size) = input_section_info(&program);
-    println!("hello-world .input size = {} bytes", size);
-    let input = vec![0x11u8; size as usize + 4];
-    let _ = program.load_input(input, INPUT_SECTION, false);
-}
-
-/// Not even a whole extra word is needed: one extra byte is padded to a word.
-#[test]
-#[should_panic(expected = "index out of bounds")]
-fn demo_load_input_one_extra_byte_panics() {
-    let mut program = load();
-    let (_, size) = input_section_info(&program);
-    let input = vec![0x11u8; size as usize + 1];
-    let _ = program.load_input(input, INPUT_SECTION, false);
-}
-
-/// Same panic through the protocol entry point used by the verifier.
-#[test]
-#[should_panic(expected = "index out of bounds")]
-fn demo_verifier_check_execution_oversized_panics() {
-    let (_, size) = input_section_info(&load());
-    let dir = temp_dir("demo-verifier");
-    let input = vec![0x11u8; size as usize + 4];
-    let _ = verifier_check_execution(
-        YAML,
-        input,
-        &dir,
-        &dir,
-        10,
-        "00",
-        ForceCondition::ValidInputWrongStepOrHash,
-        None,
-        false,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Expected behavior (fail today, ignored)
-// ---------------------------------------------------------------------------
-
-#[test]
-#[ignore = "EMU-007: fails until fixed"]
 fn expected_load_input_oversized_returns_error() {
     let mut program = load();
     let (_, size) = input_section_info(&program);
@@ -123,7 +77,6 @@ fn expected_load_input_oversized_returns_error() {
 }
 
 #[test]
-#[ignore = "EMU-007: fails until fixed"]
 fn expected_verifier_check_execution_oversized_returns_error() {
     let (_, size) = input_section_info(&load());
     let dir = temp_dir("expected-verifier");
