@@ -9,8 +9,6 @@
 //! `last_step = 0`. Step 0 is the initial state, nothing is ever written at step 0, so this
 //! is always a lie for a used read.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-
 use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
     challenge::ChallengeType, constants::LAST_STEP_INIT, trace::TraceRWStep,
@@ -239,29 +237,6 @@ fn emu_003_control_last_step_init_is_challenged() {
     println!("EMU-003 control challenge: {:?} -> {}", challenge, ok);
     assert!(matches!(challenge, ChallengeType::UninitializedData { .. }));
     assert!(ok);
-}
-
-/// Expected behaviour: when the prover claims `last_step = 0` for a used read the verifier
-/// must not panic and must post a challenge that the on-chain script accepts.
-#[test]
-#[ignore = "EMU-003: fails until fixed"]
-fn emu_003_verifier_wins_against_read_last_step_zero() {
-    let s = run_until_choose_challenge("expected", 0);
-    let result = catch_unwind(AssertUnwindSafe(|| finish_challenge(&s, choose(&s))));
-    let challenge = match result {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = e
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default();
-            panic!("EMU-003: verifier panicked while choosing the challenge: {msg}");
-        }
-    };
-    let ok = execute_challenge(&challenge);
-    println!("EMU-003 challenge: {:?} -> {}", challenge, ok);
-    assert!(ok, "the verifier's challenge must be accepted on-chain");
 }
 
 /// Regression: before the fix the verifier panicked with an arithmetic underflow in
