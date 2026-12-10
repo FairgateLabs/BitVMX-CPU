@@ -9,10 +9,8 @@
 //! n-ary search lands there, and the verifier has nothing left to challenge.
 //!
 //! Test kinds (same convention as the EMU audit):
-//! * `scrNNN_demo_*`: shows a bug that is not fixed in the CPU (SCR-004 is fixed in the client,
-//!   SCR-006 is open). Deleted when the fix lands.
-//! * `#[ignore = "SCR-0NN: fails until fixed"]`: asserts the correct behaviour, fails today.
-//! * `scrNNN_*` (no prefix): asserts the fixed behaviour (SCR-001, 002, 003, 005).
+//! * `scrNNN_demo_*`: shows a bug that is not fixed in the CPU (SCR-004 is fixed in the client).
+//! * `scrNNN_*` (no prefix): asserts the fixed behaviour (SCR-001, 002, 003, 005, 006).
 //! * `fuzz_*` / `check_*`: regression checks that must keep passing.
 //!
 //! Run: `cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignored`
@@ -616,8 +614,8 @@ fn scr004_demo_micro_high_nibble_changes_hash_and_trace_hash_leaf_cannot_win() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCR-006: read_value leaf ignores the memory witness: unused reads (address 0, last_step 0)
-// "conflict" with any step that does not write (write address 0)
+// SCR-006: the read challenge leaves must ignore unused reads (address 0, value 0), which
+// would otherwise "conflict" with any step that does not write (write address 0)
 // ---------------------------------------------------------------------------------------------
 
 fn scr006_challenge() -> (ChallengeType, TraceRWStep) {
@@ -647,22 +645,28 @@ fn scr006_challenge() -> (ChallengeType, TraceRWStep) {
             prover_next_hash: hash_to_string(&next),
             prover_write_step_tk: 2, // -> write step 3
             prover_conflict_step_tk: 9,
+            prover_mem_witness: addi.mem_witness.clone(),
         },
         addi,
     )
 }
 
 #[test]
-fn scr006_demo_verifier_wins_read_value_on_unused_read() {
-    let (challenge, _) = scr006_challenge();
-    let verifier_wins = execute_challenge(&challenge);
-    println!("read_value challenge against the UNUSED read_2 of an honest trace: verifier wins = {}", verifier_wins);
-    assert!(verifier_wins);
-}
-
-#[test]
-#[ignore = "SCR-006: fails until fixed"]
 fn scr006_read_value_rejects_unused_read() {
     let (challenge, _) = scr006_challenge();
     assert!(!execute_challenge(&challenge));
+}
+
+/// Control: the same data with a witness that marks read_2 as used wins, so the leaf rejects
+/// the honest trace only because of the witness.
+#[test]
+fn scr006_read_value_witness_is_what_rejects() {
+    let (mut challenge, addi) = scr006_challenge();
+    let ChallengeType::ReadValue { prover_mem_witness, .. } = &mut challenge else { unreachable!() };
+    *prover_mem_witness = MemoryWitness::new(
+        addi.mem_witness.read_1(),
+        MemoryAccessType::Register,
+        addi.mem_witness.write(),
+    );
+    assert!(execute_challenge(&challenge));
 }

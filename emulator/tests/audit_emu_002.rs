@@ -119,6 +119,7 @@ fn emu002_malicious_verifier_cannot_win_against_honest_sp_read() {
         prover_read_2: t.read_2.clone(),
         read_selector,
         sections: Some(ranges),
+        prover_mem_witness: t.mem_witness.clone(),
     };
     let verifier_wins = execute_challenge(&challenge);
     println!(

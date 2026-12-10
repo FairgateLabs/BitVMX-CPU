@@ -47,6 +47,9 @@ pub enum ChallengeType {
         prover_read_2: TraceRead,
         address: u32,
         input_for_address: u32,
+        /// The prover's memory witness of the step: a read challenge only applies to a read it
+        /// marks as used (SCR-006).
+        prover_mem_witness: MemoryWitness,
     },
     InitializedData {
         prover_read_1: TraceRead,
@@ -54,12 +57,18 @@ pub enum ChallengeType {
         read_selector: u32,
         chunk_index: u32,
         chunk: Option<Chunk>,
+        /// The prover's memory witness of the step: a read challenge only applies to a read it
+        /// marks as used (SCR-006).
+        prover_mem_witness: MemoryWitness,
     },
     UninitializedData {
         prover_read_1: TraceRead,
         prover_read_2: TraceRead,
         read_selector: u32,
         sections: Option<SectionDefinition>,
+        /// The prover's memory witness of the step: a read challenge only applies to a read it
+        /// marks as used (SCR-006).
+        prover_mem_witness: MemoryWitness,
     },
     AddressesSections {
         prover_read_1: TraceRead,
@@ -77,6 +86,9 @@ pub enum ChallengeType {
         prover_read_step_1: u64,
         prover_read_step_2: u64,
         read_selector: u32,
+        /// The prover's memory witness of the step: a read challenge only applies to a read it
+        /// marks as used (SCR-006).
+        prover_mem_witness: MemoryWitness,
     },
     ReadValueNArySearch {
         bits: u32,
@@ -90,6 +102,9 @@ pub enum ChallengeType {
         prover_next_hash: String,
         prover_write_step_tk: u64,
         prover_conflict_step_tk: u64,
+        /// The prover's memory witness of the step: a read challenge only applies to a read it
+        /// marks as used (SCR-006).
+        prover_mem_witness: MemoryWitness,
     },
     CorrectHash {
         prover_step_hash: String,

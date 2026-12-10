@@ -4,7 +4,10 @@ pub use bitcoin::ScriptBuf as Script;
 pub use bitcoin_script::script;
 use bitvmx_cpu_definitions::memory::{Chunk, MemoryAccessType, SectionDefinition};
 
-use super::operations::{sort_nibbles, sub};
+use super::{
+    memory_alignment::{load_lower_half_nibble_table, load_upper_half_nibble_table},
+    operations::{sort_nibbles, sub},
+};
 
 pub fn u4_to_u8(stack: &mut StackTracker) -> StackVariable {
     stack.op_swap();
@@ -1502,6 +1505,64 @@ pub fn witness_equals(
 
     stack.number(expected_access_type as u32);
     stack.op_equal();
+}
+
+/// Pushes 1 if the read whose access type is in nibble `witness_nibble` of `memory_witness` is
+/// used, 0 if it is `MemoryAccessType::Unused`.
+/// `memory_witness = read_1 << 4 | read_2 << 2 | write`, so read_1 is nibble 0 with the lower
+/// half nibble table and read_2 is nibble 1 with the upper half nibble table.
+pub fn read_is_used(
+    stack: &mut StackTracker,
+    half_nibble_table: &StackVariable,
+    witness_nibble: u32,
+    memory_witness: &StackVariable,
+) -> StackVariable {
+    witness_equals(
+        stack,
+        half_nibble_table,
+        witness_nibble,
+        memory_witness,
+        MemoryAccessType::Unused,
+    );
+    stack.op_not()
+}
+
+/// Fails unless the read picked by `read_selector` (1 = read_1, anything else = read_2, as in
+/// `get_selected_vars`) is used according to the prover's memory witness. An unused read holds
+/// default values that are not bound by any EXECUTE leaf, so no read challenge may use it
+/// (SCR-006). Consumes nothing.
+pub fn verify_selected_read_used(
+    stack: &mut StackTracker,
+    memory_witness: &StackVariable,
+    read_selector: &StackVariable,
+) {
+    let upper_half_nibble_table = load_upper_half_nibble_table(stack);
+    let lower_half_nibble_table = load_lower_half_nibble_table(stack);
+
+    read_is_used(stack, &lower_half_nibble_table, 0, memory_witness);
+    read_is_used(stack, &upper_half_nibble_table, 1, memory_witness);
+
+    stack.copy_var(*read_selector);
+    stack.number(1);
+    stack.op_equal();
+    stack.custom(
+        script! {
+            OP_IF
+                OP_DROP
+            OP_ELSE
+                OP_NIP
+            OP_ENDIF
+        }
+        .compile(),
+        3,
+        true,
+        0,
+        "selected_read_used",
+    );
+    stack.op_verify();
+
+    stack.drop(lower_half_nibble_table);
+    stack.drop(upper_half_nibble_table);
 }
 
 pub fn verify_wrong_chunk_value(

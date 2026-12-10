@@ -30,7 +30,7 @@ use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
     challenge::ChallengeType,
     constants::{CHUNK_SIZE, LAST_STEP_INIT},
-    memory::SectionDefinition,
+    memory::{MemoryWitness, SectionDefinition},
     trace::TraceRead,
 };
 use emulator::{
@@ -121,6 +121,7 @@ fn uninit_script_accepts(sections: &SectionDefinition, addr: u32, value: u32) ->
         prover_read_2: other,
         read_selector: 1,
         sections: Some(sections.clone()),
+        prover_mem_witness: MemoryWitness::registers(),
     })
 }
 
@@ -252,6 +253,7 @@ fn emu006_progbits_input_words_not_initialized_chunks() {
             read_selector: 1,
             chunk_index: idx as u32,
             chunk: Some(chunks[idx].clone()),
+            prover_mem_witness: MemoryWitness::registers(),
         })
     });
     println!("InitializedData challenge against honest input read accepted: {}", dishonest_win);

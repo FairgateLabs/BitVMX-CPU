@@ -11,8 +11,8 @@
 
 use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
-    challenge::ChallengeType, constants::LAST_STEP_INIT, trace::TraceRWStep,
-    trace::TraceRead,
+    challenge::ChallengeType, constants::LAST_STEP_INIT, memory::MemoryWitness,
+    trace::TraceRWStep, trace::TraceRead,
 };
 use emulator::{
     constants::REGISTERS_BASE_ADDRESS,
@@ -281,12 +281,14 @@ fn emu_003_demo_no_script_rejects_last_step_zero() {
         prover_read_2: TraceRead::new(LIE_ADDRESS, LIE_VALUE, last_step),
         read_selector: 2,
         sections: Some(ranges.clone()),
+        prover_mem_witness: MemoryWitness::registers(),
     };
     let make_future = |last_step: u64| ChallengeType::FutureRead {
         prover_conflict_step_tk: conflict_step,
         prover_read_step_1: read_1.last_step,
         prover_read_step_2: last_step,
         read_selector: 2,
+        prover_mem_witness: MemoryWitness::registers(),
     };
 
     // controls: these lies are provable

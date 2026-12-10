@@ -670,8 +670,15 @@ pub fn verifier_choose_challenge(
     let prover_read_step_1 = prover_read_1.last_step;
     let prover_read_step_2 = prover_read_2.last_step;
 
-    let is_read_1_future = prover_read_step_1 > step && prover_read_step_1 != LAST_STEP_INIT;
-    let is_read_2_future = prover_read_step_2 > step && prover_read_step_2 != LAST_STEP_INIT;
+    // only reads the instruction actually uses: the EXECUTE leaves don't bind the contents of
+    // unused read slots, and the read challenge leaves reject them (SCR-006)
+    let is_read_1_used = trace.mem_witness.read_1() != MemoryAccessType::Unused;
+    let is_read_2_used = trace.mem_witness.read_2() != MemoryAccessType::Unused;
+
+    let is_read_1_future =
+        is_read_1_used && prover_read_step_1 > step && prover_read_step_1 != LAST_STEP_INIT;
+    let is_read_2_future =
+        is_read_2_used && prover_read_step_2 > step && prover_read_step_2 != LAST_STEP_INIT;
 
     if ((is_read_1_future || is_read_2_future) && force == ForceChallenge::No)
         || force == ForceChallenge::FutureRead
@@ -683,13 +690,11 @@ pub fn verifier_choose_challenge(
             prover_read_step_1,
             prover_read_step_2,
             read_selector,
+            prover_mem_witness: trace.mem_witness.clone(),
         });
     }
 
-    // check const read value, only for reads the instruction actually uses: the EXECUTE
-    // leaves don't bind the contents of unused read slots
-    let is_read_1_used = trace.mem_witness.read_1() != MemoryAccessType::Unused;
-    let is_read_2_used = trace.mem_witness.read_2() != MemoryAccessType::Unused;
+    // check const read value, only for used reads (see above)
     let is_read_1_conflict = is_read_1_used && prover_read_1.value != my_trace.read_1.value;
     let is_read_2_conflict = is_read_2_used && prover_read_2.value != my_trace.read_2.value;
 
@@ -737,6 +742,7 @@ pub fn verifier_choose_challenge(
                     prover_read_2,
                     address: conflict_address,
                     input_for_address: value,
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
             } else if ((section.initialized || section.registers) && force == ForceChallenge::No)
                 || force == ForceChallenge::InitializedData
@@ -753,6 +759,7 @@ pub fn verifier_choose_challenge(
                     chunk_index,
                     chunk: return_script_parameters
                         .then_some(initialized_chunks[chunk_index as usize].clone()),
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
             } else if (!section.initialized && force == ForceChallenge::No)
                 || force == ForceChallenge::UninitializedData
@@ -765,6 +772,7 @@ pub fn verifier_choose_challenge(
                     prover_read_2,
                     read_selector,
                     sections: return_script_parameters.then_some(uninitilized_sections),
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
             }
         } else {
@@ -947,6 +955,7 @@ pub fn verifier_choose_challenge_for_read_challenge(
         let prover_read_1 = conflict_step_trace.read_1;
         let prover_read_2 = conflict_step_trace.read_2;
         let read_selector = verifier_log.read_selector;
+        let prover_mem_witness = conflict_step_trace.mem_witness;
 
         return Ok(ChallengeType::ReadValue {
             prover_read_1,
@@ -957,6 +966,7 @@ pub fn verifier_choose_challenge_for_read_challenge(
             prover_next_hash,
             prover_write_step_tk: challenge_step,
             prover_conflict_step_tk: conflict_step_log.step_to_challenge,
+            prover_mem_witness,
         });
     }
 

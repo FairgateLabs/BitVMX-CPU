@@ -13,7 +13,7 @@ use bitcoin_script_riscv::riscv::challenges::execute_challenge;
 use bitvmx_cpu_definitions::{
     challenge::ChallengeType,
     constants::{CHUNK_SIZE, LAST_STEP_INIT},
-    memory::{Chunk, SectionDefinition},
+    memory::{Chunk, MemoryWitness, SectionDefinition},
     trace::{TraceRWStep, TraceRead},
 };
 use emulator::{
@@ -108,6 +108,7 @@ fn initialized_challenge_for(read_1: TraceRead, read_2: TraceRead, read_selector
         read_selector,
         chunk_index: idx as u32,
         chunk: Some(chunks[idx].clone()),
+        prover_mem_witness: MemoryWitness::registers(),
     }
 }
 
@@ -157,6 +158,7 @@ fn emu012_honest_sp_read_not_challengeable() {
         prover_read_2: t.read_2.clone(),
         read_selector: selector,
         sections: Some(program.get_uninitialized_ranges(&program_def)),
+        prover_mem_witness: t.mem_witness.clone(),
     };
     let uninit_wins = execute_challenge(&uninit);
 
