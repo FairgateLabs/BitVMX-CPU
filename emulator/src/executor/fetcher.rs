@@ -295,6 +295,30 @@ pub fn wrapping_add_stype(value: u32, x: &SType) -> u32 {
     wrapping_add(value, x.imm(), 20)
 }
 
+/// Decodes an opcode, rejecting the encodings that `riscv_decode` accepts but on which the emulator
+/// and the EXECUTE leaves would not agree. The loader applies it to every word of the code
+/// sections, so a program with one of them can't be set up (DSP-004).
+pub fn decode_instruction(opcode: u32) -> Result<Instruction, ExecutionResult> {
+    let instruction = riscv_decode::decode(opcode).map_err(|e| {
+        ExecutionResult::InstructionNotImplemented(opcode, format!("undecodable: {:?}", e))
+    })?;
+
+    let reason = match instruction {
+        // Not implemented, but it is in the major opcode class of the nop leaf.
+        FenceI => "fence.i",
+        // Bit 25 is shamt bit 5 in RV64. RV32 reserves it and the script decoder rejects it
+        // (SCR-007 item 2).
+        Slli(_) | Srli(_) | Srai(_) if opcode & (1 << 25) != 0 => "RV64 shift amount",
+        // `riscv_decode` ignores funct3, but the jalr leaf requires 0.
+        Jalr(_) if (opcode >> 12) & 0b111 != 0 => "jalr with funct3 != 0",
+        _ => return Ok(instruction),
+    };
+    Err(ExecutionResult::InstructionNotImplemented(
+        opcode,
+        format!("{}: {:?}", reason, instruction),
+    ))
+}
+
 pub fn execute_step(
     program: &mut Program,
     print_program_stdout: bool,
@@ -315,19 +339,7 @@ pub fn execute_step(
         }
     };
 
-    let instruction = riscv_decode::decode(opcode).map_err(|e| {
-        ExecutionResult::InstructionNotImplemented(opcode, format!("undecodable: {:?}", e))
-    })?;
-
-    // riscv_decode accepts the RV64 shift encodings, where opcode bit 25 is shamt bit 5. RV32
-    // reserves that bit and the script decoder rejects it, so no step with it could be proven
-    // (SCR-007 item 2). Checked before the rd = x0 shortcut.
-    if matches!(instruction, Slli(_) | Srli(_) | Srai(_)) && opcode & (1 << 25) != 0 {
-        return Err(ExecutionResult::InstructionNotImplemented(
-            opcode,
-            format!("RV64 shift amount: {:?}", instruction),
-        ));
-    }
+    let instruction = decode_instruction(opcode)?;
 
     if debug && program.step % 100000000 < 10000 {
         info!(

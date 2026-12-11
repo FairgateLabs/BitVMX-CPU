@@ -29,6 +29,9 @@ strum = "0.28.0"
 strum_macros = "0.28.0"
 
 [dev-dependencies]
+bitcoin-script-stack = { git = "https://github.com/FairgateLabs/rust-bitcoin-script-stack", features = [
+    "interactive",
+], tag = "v0.6.0" }
 rstest = "0.26.1"
 rand = "0.10.2"
 #cargo-tarpaulin = "0.30.0"

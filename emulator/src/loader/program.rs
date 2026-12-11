@@ -11,7 +11,8 @@ use serde_big_array::BigArray;
 use tracing::{error, info};
 
 use crate::{
-    constants::*, loader::program_definition::ProgramDefinition, EmulatorError, ExecutionResult,
+    constants::*, executor::fetcher::decode_instruction,
+    loader::program_definition::ProgramDefinition, EmulatorError, ExecutionResult,
 };
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -378,27 +379,24 @@ impl Program {
         Ok(())
     }
 
+    /// Every word of the code sections must decode, and must not be one of the encodings on which
+    /// the emulator and the EXECUTE leaves would disagree (see `decode_instruction`). Other
+    /// unimplemented instructions are allowed, since compilers emit `unimp` in unreachable code:
+    /// the emulator faults on them and no leaf proves them.
     pub fn check_sections_with_invalid_opcode(&self) -> Result<(), EmulatorError> {
-        let section_with_invalid_opcode = self.sections.iter().find(|section| {
-            section.is_code
-                && section
-                    .data
-                    .iter()
-                    .find(|opcode| riscv_decode::decode(u32::from_be(**opcode)).is_err())
-                    .is_some()
-        });
-
-        if let Some(section_with_invalid_opcode) = section_with_invalid_opcode {
-            return Err(EmulatorError::CantLoadPorgram(format!(
-                "Cannot load program: code section '{}' has invalid opcode '{}'",
-                section_with_invalid_opcode.name,
-                section_with_invalid_opcode
-                    .data
-                    .iter()
-                    .find(|opcode| riscv_decode::decode(u32::from_be(**opcode)).is_err())
-                    .map(|opcode| u32::from_be(*opcode))
-                    .unwrap()
-            )));
+        for section in self.sections.iter().filter(|section| section.is_code) {
+            for (i, word) in section.data.iter().enumerate() {
+                let opcode = u32::from_be(*word);
+                if let Err(e) = decode_instruction(opcode) {
+                    return Err(EmulatorError::CantLoadPorgram(format!(
+                        "Cannot load program: code section '{}' has invalid opcode 0x{:08x} at 0x{:08x}: {:?}",
+                        section.name,
+                        opcode,
+                        section.start as usize + i * 4,
+                        e
+                    )));
+                }
+            }
         }
 
         Ok(())
