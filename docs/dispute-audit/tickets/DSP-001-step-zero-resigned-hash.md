@@ -1,6 +1,6 @@
 # DSP-001: A bogus resigned step hash at step 0 makes the verifier panic
 
-* **Status:** Open. Patch: [`DSP-001.diff`](../patches/DSP-001.diff).
+* **Status:** Fixed in CPU `aed7973` (`claudeaudit`), as in the patch [`DSP-001.diff`](../patches/DSP-001.diff).
 * **Severity:** Critical. A lying prover wins the dispute by timeout.
 * **Area:** `emulator/src/decision/challenge.rs`
   * `verifier_choose_challenge` (`:483`)
@@ -56,7 +56,7 @@ No leaf changes.
 
 ## Tests
 
-`emulator/tests/audit_dsp_001.rs` (in the patch):
+`emulator/tests/audit_dsp_001.rs` (committed with the fix):
 
 | Test | Without the fix | With it |
 |---|---|---|
@@ -64,5 +64,6 @@ No leaf changes.
 | `dsp001_bogus_step_hash_in_read_search_at_step_zero` | panics | verifier wins (`CorrectHash`) |
 | `dsp001_control_*` (2) | pass | pass |
 
-The verdicts come from `execute_challenge`, the emulator's model of the leaves. No end-to-end test
-was run.
+The verdicts come from `execute_challenge`, the emulator's model of the leaves. Checked on
+`aed7973`: the two bug tests panic at `challenge.rs:483` / `:874` without the fix and pass with it;
+`cargo test --release -p emulator` passes. No client or end-to-end test was run.

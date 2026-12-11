@@ -17,12 +17,12 @@ Done on 2026-12-10 against `claudeaudit`: CPU `ecea72d`, client `51be5259`.
 
 | Ticket | Summary | Who loses | Severity | Patch |
 |---|---|---|---|---|
-| [DSP-001](tickets/DSP-001-step-zero-resigned-hash.md) | A bogus resigned step hash at step 0 makes the verifier panic, in both n-ary searches. | Honest verifier | Critical | [DSP-001.diff](patches/DSP-001.diff) |
+| [DSP-001](tickets/DSP-001-step-zero-resigned-hash.md) | A bogus resigned step hash at step 0 makes the verifier panic, in both n-ary searches. | Honest verifier | Critical | **Fixed** `aed7973` ([DSP-001.diff](patches/DSP-001.diff)) |
 | [DSP-002](tickets/DSP-002-faulting-step-empty-trace.md) | The verifier has an empty trace for a faulting step, picks the wrong challenge, and a prover claiming success wins. | Honest verifier | Critical | [DSP-002.diff](patches/DSP-002.diff) |
 | [DSP-003](tickets/DSP-003-final-trace-not-idempotent.md) | `prover_final_trace` writes the committed log early, so a rerun of the job panics. | Honest prover | Medium | [DSP-003.diff](patches/DSP-003.diff) |
 | [DSP-004](tickets/DSP-004-nop-leaf-accepts-faulting-encodings.md) | The `nop` leaf proves `fence.i` and RV64 shifts to `x0`, which the emulator faults on. | Honest verifier | Low | [DSP-004.diff](patches/DSP-004.diff) |
 
-None of the patches is applied. Suggested order: 001, 002, 003, 004.
+DSP-001 is applied (`aed7973`); the others are not. Suggested order: 001, 002, 003, 004.
 
 ## Applying the patches
 
