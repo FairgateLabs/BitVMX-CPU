@@ -35,9 +35,29 @@ This changes the `nop` EXECUTE leaf.
 The other option, running both as a nop in the emulator, needs no leaf change but reverses part of
 SCR-007.
 
+## Load-time check (CPU `efbfacf`)
+
+The intended rule: either the setup fails, or the emulator and the scripts agree on every step.
+
+The loader already refused code words that `riscv_decode` can't decode, for example `fence.tso`. It
+accepted the words above, and also `jalr` with funct3 other than 0. The emulator ran that `jalr`,
+but the `jalr` leaf requires funct3 = 0, so an honest prover could not prove the step.
+
+`decode_instruction` (`emulator/src/executor/fetcher.rs`) now rejects all of them. The loader and
+`execute_step` both use it. The client loads the ELF to build the challenge scripts, so its setup
+fails too. The leaf check stays as a second guard.
+
+Other unimplemented instructions still load, because compilers emit `unimp` in unreachable code. The
+emulator faults on them and no leaf proves them.
+
 ## Tests
 
 `test_nop_opcode_rejects_faulting_encodings` in `instructions.rs` (in the patch): `fence`,
 `ebreak` and the valid nop encodings are accepted; `fence.i` and the three RV64 shifts are
 rejected. It fails without the fix. With the fix, the full `bitcoin-script-riscv` suite (139 passed)
 and the emulator suite pass.
+
+`emulator/tests/audit_load_invariant.rs` (`efbfacf`) sweeps every major opcode and funct3 with edge
+values of funct7. Each word must be rejected at load, or run with its leaf accepting the honest
+trace, or fault with every forgery tried on it rejected. It also covers misaligned jump targets, and
+loads patched ELFs through `load_elf`. It is a sample of the 2^32 words, with fixed register values.
