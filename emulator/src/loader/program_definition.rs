@@ -7,7 +7,7 @@ use thiserror::Error;
 use tracing::info;
 
 use crate::{
-    decision::nary_search::NArySearchDefinition,
+    decision::nary_search::{is_valid_nary, NArySearchDefinition, MAX_NARY_SEARCH},
     executor::{
         fetcher::{execute_program, FullTrace},
         utils::FailConfiguration,
@@ -46,7 +46,24 @@ impl ProgramDefinition {
     pub fn from_config(config: &str) -> Result<Self, ProgramDefinitionError> {
         let mut program: Self = parse_config(config)?;
         program.config_path = config.to_string();
+        program.validate()?;
         Ok(program)
+    }
+
+    /// Rejects a definition that a dispute could not be run with. Every user of a program
+    /// definition (the emulator commands and the client's dispute setup, starting with key
+    /// generation) loads it through `from_config`, so a bad one fails before anything is set up.
+    pub fn validate(&self) -> Result<(), ProgramDefinitionError> {
+        // The verifier's selection is signed as a byte but only its low nibble is used on
+        // chain, so with a fanout above 16 it could not post selections 16 and up and would
+        // lose on timeout.
+        if !is_valid_nary(self.nary_search) {
+            return Err(ProgramDefinitionError::BadConfig(format!(
+                "nary_search must be a power of two between 2 and {}, got {}",
+                MAX_NARY_SEARCH, self.nary_search
+            )));
+        }
+        Ok(())
     }
 
     /// The n-ary search geometry for this program.
