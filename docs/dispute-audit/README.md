@@ -19,10 +19,10 @@ Done on 2026-12-10 against `claudeaudit`: CPU `ecea72d`, client `51be5259`.
 |---|---|---|---|---|
 | [DSP-001](tickets/DSP-001-step-zero-resigned-hash.md) | A bogus resigned step hash at step 0 makes the verifier panic, in both n-ary searches. | Honest verifier | Critical | **Fixed** `aed7973` ([DSP-001.diff](patches/DSP-001.diff)) |
 | [DSP-002](tickets/DSP-002-faulting-step-empty-trace.md) | The verifier has an empty trace for a faulting step, picks the wrong challenge, and a prover claiming success wins. | Honest verifier | Critical | **Fixed** `ab8a18a` ([DSP-002.diff](patches/DSP-002.diff)) |
-| [DSP-003](tickets/DSP-003-final-trace-not-idempotent.md) | `prover_final_trace` writes the committed log early, so a rerun of the job panics. | Honest prover | Medium | [DSP-003.diff](patches/DSP-003.diff) |
+| [DSP-003](tickets/DSP-003-final-trace-not-idempotent.md) | `prover_final_trace` writes the committed log early, so a rerun of the job panics. | Honest prover | Medium | **Fixed** `421d121` ([DSP-003.diff](patches/DSP-003.diff)) |
 | [DSP-004](tickets/DSP-004-nop-leaf-accepts-faulting-encodings.md) | The `nop` leaf proves `fence.i` and RV64 shifts to `x0`, which the emulator faults on. | Honest verifier | Low | [DSP-004.diff](patches/DSP-004.diff) |
 
-DSP-001 (`aed7973`) and DSP-002 (`ab8a18a`) are applied; the others are not. Suggested order: 001, 002, 003, 004.
+DSP-001 (`aed7973`), DSP-002 (`ab8a18a`) and DSP-003 (`421d121`) are applied; DSP-004 is not. Suggested order: 001, 002, 003, 004.
 
 ## Applying the patches
 
@@ -58,7 +58,9 @@ Found by reading the code only.
   (this is what makes DSP-001 fatal). The dispatcher process survives.
 * **Other jobs also append to the committed log.** The dispatcher copies a job's output over the
   input directory, then records the job as complete. If it stops between the two, the rerun appends
-  a second entry to the n-ary logs.
+  a second entry to the n-ary logs. Checked with DSP-003 applied: `prover_final_trace` and
+  `prover_get_hashes_for_round` run again on committed state both end in the `step_mapping` panic.
+  See [DSP-003](tickets/DSP-003-final-trace-not-idempotent.md#how-the-job-dispatcher-runs-the-job).
 
 ## Not reviewed in depth
 
