@@ -6,6 +6,8 @@ protocol (steps, hashes, n-ary search).
 
 Done on 2026-12-10 against `claudeaudit`: CPU `ecea72d`, client `51be5259`.
 
+Follow-up: [CPU–client integration review](client-integration.md) records three open findings on retry routing, input lengths, and n-ary fanout.
+
 ## State of the earlier audits
 
 * `cargo test --release --workspace` passes in `BitVMX-CPU`.
