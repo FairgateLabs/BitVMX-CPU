@@ -477,8 +477,12 @@ pub fn verifier_choose_challenge(
     let nary_last_round = return_script_parameters.then_some(nary_def.nary_last_round);
     let rounds = return_script_parameters.then_some(nary_def.total_rounds());
 
-    if (prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
-        || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash)
+    // The hash of step 0 is the fixed initial hash: it is not revealed in any round, so there is
+    // no earlier signature to equivocate against, and nothing on chain binds the resigned value
+    // (trace_hash_zero hardcodes the initial hash). Ignore it (DSP-001).
+    if step != 0
+        && ((prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
+            || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash))
     {
         let (round, index) = *mapping.get(&step).unwrap();
 
@@ -868,8 +872,11 @@ pub fn verifier_choose_challenge_for_read_challenge(
     let nary_last_round = return_script_parameters.then_some(nary_def.nary_last_round);
     let rounds = return_script_parameters.then_some(nary_def.total_rounds());
 
-    if (prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
-        || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash)
+    // Step 0 was never revealed, so it can't be proven with a resign leaf. A bad resigned
+    // initial hash is challenged with correct_hash below (DSP-001).
+    if challenge_step != 0
+        && ((prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
+            || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash))
     {
         let (round, index) = *mapping.get(&challenge_step).unwrap();
 
@@ -935,6 +942,15 @@ pub fn verifier_choose_challenge_for_read_challenge(
         .1;
     info!("execution: {:?}", my_execution);
     let my_trace = my_execution[0].0.clone();
+
+    // At step 0 both round hashes are the initial hash, so a bad value only shows in the
+    // resigned one, which is what the leaf receives (DSP-001).
+    let bad_initial_hash = challenge_step == 0 && resigned_step_hash != my_step_hash;
+    let prover_step_hash = if bad_initial_hash {
+        resigned_step_hash.to_string()
+    } else {
+        prover_step_hash
+    };
 
     if (prover_step_hash != my_step_hash && force == ForceChallenge::No)
         || force == ForceChallenge::CorrectHash
