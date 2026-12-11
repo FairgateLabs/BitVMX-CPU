@@ -1,6 +1,6 @@
 # DSP-002: A prover claiming success past a faulting step wins
 
-* **Status:** Open. Patch: [`DSP-002.diff`](../patches/DSP-002.diff).
+* **Status:** Fixed in CPU `ab8a18a` (`claudeaudit`), as in the patch [`DSP-002.diff`](../patches/DSP-002.diff).
 * **Severity:** Critical. It needs an input that makes the program fault, which the prover often
   controls.
 * **Area:**
@@ -52,7 +52,7 @@ them.
 
 ## Tests
 
-`emulator/tests/audit_dsp_002.rs` (in the patch). It patches the second instruction of
+`emulator/tests/audit_dsp_002.rs` (committed with the fix). It patches the second instruction of
 `hello-world.elf`.
 
 | Test | Without the fix | With it |
@@ -61,4 +61,5 @@ them.
 | `dsp002_unsupported_instruction_with_a_lie_about_the_opcode` | `ProgramCounter` | `Opcode`, wins |
 | `dsp002_faulting_trace_keeps_the_reads_from_before_the_step` | fails | passes |
 
-The verdicts come from `execute_challenge`. No end-to-end test was run.
+The verdicts come from `execute_challenge`. Checked on `ab8a18a`: the three tests pass, and
+`cargo test --release -p emulator` passes. No client or end-to-end test was run.
