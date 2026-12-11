@@ -515,7 +515,7 @@ fn scr003_non_halt_ecall_reads_a7() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// SCR-005: divu / remu accept a wrong result when the divisor is > 2^31 + dividend / 2
+// SCR-005: div_check subtracts mod 2^32, so divu / remu / div / rem accept a wrapped result
 // ---------------------------------------------------------------------------------------------
 
 const RS1: u32 = 5;
@@ -566,7 +566,66 @@ fn scr005_divu_remu_honest_edge_cases_accepted() {
     }
 }
 
-/// The signed variants are not affected: |divisor| <= 2^31.
+/// Wrapped forgery with the largest quotient that doesn't overflow: `q = floor((2^32 - 1) / |d|)`,
+/// `r = |a| - |d| * q mod 2^32`. It passed the old `div_check` whenever
+/// `|a| < |d| - 1 - ((2^32 - 1) mod |d|)`, i.e. for most divisions whose honest quotient is 0.
+/// For `div`/`rem` the signs follow the RISC-V rules (q negative iff the operand signs differ,
+/// r has the sign of the dividend), so only the magnitudes are wrong.
+fn wrapped_forgery(f3: u32, a: u32, d: u32) -> (TraceRWStep, TraceRWStep) {
+    let signed = f3 == 4 || f3 == 6;
+    let rem = f3 == 6 || f3 == 7;
+    let (ma, md) = if signed {
+        ((a as i32).unsigned_abs(), (d as i32).unsigned_abs())
+    } else {
+        (a, d)
+    };
+    let q = u32::MAX / md;
+    let r = ma.wrapping_sub(md.wrapping_mul(q));
+    let a_neg = signed && (a as i32) < 0;
+    let d_neg = signed && (d as i32) < 0;
+    let q = if a_neg != d_neg { q.wrapping_neg() } else { q };
+    let r = if a_neg { r.wrapping_neg() } else { r };
+    let honest = run_instruction(enc_r(0x01, RS2, RS1, f3, RD), &[(RS1, a), (RS2, d)], &[]).remove(0);
+    let mut forged = honest.clone();
+    forged.trace_step.write_1.value = if rem { r } else { q };
+    forged.witness = Some(if rem { q } else { r });
+    assert_ne!(forged.trace_step.write_1.value, honest.trace_step.write_1.value);
+    (honest, forged)
+}
+
+fn assert_wrapped_forgery_rejected(cases: &[(u32, u32)], ops: &[(&str, u32)]) {
+    for &(a, d) in cases {
+        for &(op, f3) in ops {
+            let (honest, forged) = wrapped_forgery(f3, a, d);
+            assert!(honest_leaf_accepts(&honest), "{}(0x{:08x}, 0x{:08x}): honest rejected", op, a, d);
+            assert!(!leaf_accepts(op, &forged), "{}(0x{:08x}, 0x{:08x}): forged accepted", op, a, d);
+            assert!(!direct_script_accepts(&forged), "{}(0x{:08x}, 0x{:08x}): forged accepted (direct)", op, a, d);
+        }
+    }
+}
+
+/// Small divisors (CL-36): the forgery is not limited to `d > 2^31 + a/2`.
+/// E.g. `divu(0, 3)` forged as `0x55555555` with witness 1.
+#[test]
+fn scr005_divu_remu_reject_small_divisor_forgery() {
+    let cases = [(0u32, 3u32), (1, 3), (0, 10), (100, 1000), (0x1234, 0x10001), (0, 0x8000_0001)];
+    assert_wrapped_forgery_rejected(&cases, &[("divu", 5), ("remu", 7)]);
+}
+
+/// The signed `div`/`rem` run `div_check` on the magnitudes, so they had the same bug for
+/// `|q| <= 2^31` (CL-36).
+#[test]
+fn scr005_div_rem_reject_wrapped_forgery() {
+    let n = |x: i32| x as u32;
+    let cases = [
+        (n(0), n(3)), (n(1), n(3)), (n(100), n(1000)), (n(-1), n(3)),
+        (n(1), n(-3)), (n(-1), n(-3)), (n(-100), n(1000)), (n(0), n(-10)),
+    ];
+    assert_wrapped_forgery_rejected(&cases, &[("div", 4), ("rem", 6)]);
+}
+
+/// The `q = 1` forgery with a large divisor can't pass the signed ops: |divisor| <= 2^31.
+/// (Smaller divisors did pass; see `scr005_div_rem_reject_wrapped_forgery`.)
 #[test]
 fn check_signed_div_rem_reject_same_forgery() {
     for (a, d) in [(4u32, 0xffff_ffffu32), (0x7fff_ffff, 0xc000_0000), (0x1234, 0x9000_0000)] {
