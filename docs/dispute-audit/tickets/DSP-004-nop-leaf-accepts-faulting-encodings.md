@@ -1,6 +1,7 @@
 # DSP-004: The `nop` leaf proves encodings that the emulator faults on
 
-* **Status:** Open. Patch: [`DSP-004.diff`](../patches/DSP-004.diff).
+* **Status:** Fixed in CPU `44c0d81` (`claudeaudit`), as in the patch [`DSP-004.diff`](../patches/DSP-004.diff).
+  It changes the `nop` EXECUTE leaf.
 * **Severity:** Low. The program, which both parties agree on, must contain one of these words.
   Compiled programs normally do not.
 * **Area:** `bitcoin-script-riscv/src/riscv/instructions.rs`, `verify_nop_opcode` (`:60`)
@@ -38,4 +39,5 @@ SCR-007.
 
 `test_nop_opcode_rejects_faulting_encodings` in `instructions.rs` (in the patch): `fence`,
 `ebreak` and the valid nop encodings are accepted; `fence.i` and the three RV64 shifts are
-rejected. It fails without the fix.
+rejected. It fails without the fix. With the fix, the full `bitcoin-script-riscv` suite (139 passed)
+and the emulator suite pass.
