@@ -88,6 +88,14 @@ pub fn execute_program(
             }
         }
 
+        // A step that faults has no trace, but the verifier still needs what it fetched and read
+        // to challenge a prover that claims it succeeded (DSP-002). Taken before executing, as a
+        // faulting instruction may already have changed a register (jalr).
+        let fault_trace = trace_set
+            .as_ref()
+            .is_some_and(|set| set.contains(&(program.step + 1)))
+            .then(|| fault_trace(program));
+
         let mut trace = match &fail_config.fail_execute {
             Some(fe) if fe.step == program.step + 1 => {
                 program.step += 1;
@@ -170,8 +178,10 @@ pub fn execute_program(
             traces.push((
                 trace
                     .as_ref()
-                    .unwrap_or(&TraceRWStep::from_step(program.step))
-                    .clone(),
+                    .ok()
+                    .cloned()
+                    .or(fault_trace)
+                    .unwrap_or_else(|| TraceRWStep::from_step(program.step)),
                 hash_hex.clone(),
             ));
             if debug {
@@ -231,6 +241,36 @@ pub fn execute_program(
     }
 
     (ret, traces)
+}
+
+/// The part of the next step's trace that is defined even if the step faults: the instruction and
+/// the registers it reads. The write and the next pc stay default, so the step hash is unchanged.
+fn fault_trace(program: &Program) -> TraceRWStep {
+    let pc = program.pc.clone();
+    // 0 if the instruction can't be fetched
+    let opcode = program.read_instruction(pc.get_address()).unwrap_or(0);
+    let micro = pc.get_micro();
+
+    let (rs1, rs2) = match riscv_decode::decode(opcode) {
+        Ok(Lb(x) | Lbu(x) | Lh(x) | Lhu(x) | Lw(x) | Jalr(x)) => (Some(x.rs1()), None),
+        // micros 3 and 7 write the word assembled in aux 1
+        Ok(Sb(x) | Sh(x) | Sw(x)) if matches!(micro, 3 | 7) => {
+            (Some(x.rs1()), Some(AUX_REGISTER_1))
+        }
+        Ok(Sb(x) | Sh(x) | Sw(x)) => (Some(x.rs1()), Some(x.rs2())),
+        Ok(Beq(x) | Bne(x) | Blt(x) | Bge(x) | Bltu(x) | Bgeu(x)) => (Some(x.rs1()), Some(x.rs2())),
+        _ => (None, None),
+    };
+    let read = |register: Option<u32>| {
+        register.map_or_else(TraceRead::default, |r| program.registers.to_trace_read(r))
+    };
+
+    TraceRWStep {
+        read_1: read(rs1),
+        read_2: read(rs2),
+        read_pc: TraceReadPC::new(pc, opcode),
+        ..TraceRWStep::from_step(program.step + 1)
+    }
 }
 
 pub fn wrapping_add(value: u32, x: u32, mask: u8) -> u32 {
