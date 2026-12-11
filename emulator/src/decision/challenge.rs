@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use crate::{
     decision::{
         execution_log::VerifierChallengeLog,
-        nary_search::{choose_segment, ExecutionHashes, NArySearchType},
+        nary_search::{choose_segment, ExecutionHashes, NArySearchDefinition, NArySearchType},
     },
     executor::utils::{FailConfiguration, FailSelectionBits},
     loader::program_definition::ProgramDefinition,
@@ -287,15 +287,16 @@ pub fn prover_final_trace(
 
     nary_log.base_step = final_step;
     nary_log.verifier_decisions.push(final_bits - 1);
-    challenge_log.save(input_checkpoint_path)?;
 
+    // Only the output log is written: the input log is the committed state, and the job must
+    // give the same result if it runs again (DSP-003).
     if let ProverHashesAndStepType::HashesAndStep {
         step_hash,
         next_hash,
         step,
-    } = prover_get_hashes_and_step(
-        program_definition_file,
-        input_checkpoint_path,
+    } = hashes_and_step(
+        &mut challenge_log,
+        &nary_def,
         NArySearchType::ConflictStep,
         None,
         fail_config.clone(),
@@ -319,6 +320,7 @@ pub fn prover_final_trace(
             step,
         })
     } else {
+        challenge_log.save(output_checkpoint_path)?;
         Ok(ProverFinalTraceType::ChallengeStep)
     }
 }
@@ -331,12 +333,26 @@ pub fn prover_get_hashes_and_step(
     fail_config: Option<FailConfiguration>,
 ) -> Result<ProverHashesAndStepType, EmulatorError> {
     let mut challenge_log = ProverChallengeLog::load(input_checkpoint_path)?;
+    let program_def = ProgramDefinition::from_config(program_definition_file)?;
+    hashes_and_step(
+        &mut challenge_log,
+        &program_def.nary_def(),
+        nary_type,
+        final_bits,
+        fail_config,
+    )
+}
+
+fn hashes_and_step(
+    challenge_log: &mut ProverChallengeLog,
+    nary_def: &NArySearchDefinition,
+    nary_type: NArySearchType,
+    final_bits: Option<u32>,
+    fail_config: Option<FailConfiguration>,
+) -> Result<ProverHashesAndStepType, EmulatorError> {
     let last_step = challenge_log.execution.last_step;
     let conflict_step = challenge_log.conflict_step_log.base_step - 1;
     let nary_log = challenge_log.get_nary_log(nary_type);
-
-    let program_def = ProgramDefinition::from_config(program_definition_file)?;
-    let nary_def = program_def.nary_def();
 
     let total_rounds = nary_def.total_rounds();
 
