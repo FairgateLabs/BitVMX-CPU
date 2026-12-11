@@ -58,6 +58,8 @@ pub fn verify_memory_witness(
 // rd == x0 for OP-IMM (0x13), OP (0x33), LUI (0x37), AUIPC (0x17) at micro 0,
 // rd == x0 for LOAD (0x03) at micro 2 (the misaligned load ends early), FENCE (0x0f), or EBREAK.
 pub fn verify_nop_opcode(stack: &mut StackTracker, trace_read: &STraceRead) {
+    verify_not_faulting_nop(stack, trace_read);
+
     let ebreak = stack.number_u32(0x0010_0073);
     is_equal_to(stack, &trace_read.opcode, &ebreak);
     stack.to_altstack();
@@ -113,6 +115,40 @@ pub fn verify_micro_zero(stack: &mut StackTracker, micro: StackVariable) {
     stack.move_var(micro);
     let zero = stack.number(0);
     stack.equals(micro, true, zero, true);
+}
+
+// Two encodings of the nop class are not executed by the emulator, so the leaf must not prove them
+// either (DSP-004): fence.i, and an OP-IMM shift with bit 25 (RV64 shamt bit 5) set.
+fn verify_not_faulting_nop(stack: &mut StackTracker, trace_read: &STraceRead) {
+    stack.copy_var_sub_n(trace_read.opcode, 1); // bits 27:24
+    stack.copy_var_sub_n(trace_read.opcode, 4); // bits 15:12
+    stack.copy_var_sub_n(trace_read.opcode, 6); // bits 7:4
+    stack.copy_var_sub_n(trace_read.opcode, 7); // bits 3:0
+    stack.custom(
+        script! {
+            OP_SWAP OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD
+            OP_ADD                                      // n1 n4 major (rd bit 0 is zero for a nop)
+            OP_SWAP OP_DUP 8 OP_GREATERTHANOREQUAL
+            OP_IF 8 OP_SUB OP_ENDIF                     // n1 major funct3
+            OP_DUP 0 OP_NUMNOTEQUAL
+            2 OP_PICK 0x0f OP_NUMEQUAL OP_BOOLAND       // n1 major funct3 is_fence_i
+            OP_TOALTSTACK
+            OP_DUP 1 OP_NUMEQUAL
+            OP_SWAP 5 OP_NUMEQUAL OP_BOOLOR             // n1 major is_shift_funct3
+            OP_SWAP 0x13 OP_NUMEQUAL OP_BOOLAND         // n1 is_shift
+            OP_SWAP
+            OP_DUP 8 OP_GREATERTHANOREQUAL OP_IF 8 OP_SUB OP_ENDIF
+            OP_DUP 4 OP_GREATERTHANOREQUAL OP_IF 4 OP_SUB OP_ENDIF
+            2 OP_GREATERTHANOREQUAL                     // is_shift bit_25
+            OP_BOOLAND                                  // is_rv64_shift
+            OP_FROMALTSTACK OP_BOOLOR OP_NOT OP_VERIFY
+        }
+        .compile(),
+        4,
+        false,
+        0,
+        "verify_not_faulting_nop",
+    );
 }
 
 pub fn op_nop(stack: &mut StackTracker, trace_read: &STraceRead) -> STraceStep {
@@ -1116,6 +1152,51 @@ mod tests {
     use super::*;
 
     const BASE_REGISTER_ADDRESS: u32 = 0xA000_0000;
+
+    fn nop_leaf_accepts(opcode: u32) -> bool {
+        let mut stack = StackTracker::new();
+        let t = STraceRead::load(&mut stack, 0, 0, 0, 0, 0, 0x8000_0000, 0, opcode);
+        verify_nop_opcode(&mut stack, &t);
+        for var in [
+            t.opcode,
+            t.micro,
+            t.program_counter,
+            t.read_2_value,
+            t.read_2_add,
+            t.read_1_value,
+            t.read_1_add,
+            t.mem_witness,
+        ] {
+            stack.drop(var);
+        }
+        stack.op_true();
+        stack.run().success
+    }
+
+    // DSP-004: the nop leaf must not accept what the emulator faults on
+    #[test]
+    fn test_nop_opcode_rejects_faulting_encodings() {
+        // fence, ebreak, addi x0, slli x0, srli x0 (shamt 31), srai x0, add x0, lui x0, auipc x0
+        for opcode in [
+            0x0ff0_000f,
+            0x0010_0073,
+            0x0000_0013,
+            0x0030_9013,
+            0x01f0_d013,
+            0x4030_d013,
+            0x0000_0033,
+            0x0000_0037,
+            0x0000_0017,
+            // other OP-IMM with bit 25 set is just part of the immediate
+            0x0200_0013,
+        ] {
+            assert!(nop_leaf_accepts(opcode), "0x{opcode:08x}");
+        }
+        // fence.i, slli/srli/srai x0 with shamt >= 32
+        for opcode in [0x0000_100f, 0x0280_9013, 0x0230_d013, 0x4230_d013] {
+            assert!(!nop_leaf_accepts(opcode), "0x{opcode:08x}");
+        }
+    }
 
     #[test]
     fn test_conditional() {
