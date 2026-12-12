@@ -1,6 +1,6 @@
 # DSP-001: A bogus resigned step hash at step 0 makes the verifier panic
 
-* **Status:** Fixed in CPU `aed7973` (`claudeaudit`), as in the patch [`DSP-001.diff`](../patches/DSP-001.diff).
+* **Status:** Fixed in CPU `aed7973` (`claudeaudit`).
 * **Severity:** Critical. A lying prover wins the dispute by timeout.
 * **Area:** `emulator/src/decision/challenge.rs`
   * `verifier_choose_challenge` (`:483`)

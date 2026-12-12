@@ -63,7 +63,7 @@ Before the fix, `scr005_demo_divu_remu_accept_wrong_result` showed that, for 4 `
 
 The two tests in the middle were added after the fix (CL-36 follow-up). They were checked against the old code: with the `d * q <= a` assertion removed from `div_check`, both fail on their first case (`divu(0, 3)`, `div(0, 3)`: forged accepted).
 
-## Fix (applied from [`patches/SCR-005.diff`](../patches/SCR-005.diff))
+## Fix (applied)
 
 Assert `divisor * quotient <= dividend` before the subtraction:
 

@@ -1,6 +1,6 @@
 # DSP-003: `prover_final_trace` cannot run twice
 
-* **Status:** Fixed in CPU `421d121` (`claudeaudit`), as in the patch [`DSP-003.diff`](../patches/DSP-003.diff).
+* **Status:** Fixed in CPU `421d121` (`claudeaudit`).
   The dispatcher window below (a stop between the copy and `complete_job`) is still open and needs a
   closer analysis.
 * **Severity:** Medium. An honest prover loses by timeout. The counterparty cannot trigger it
@@ -66,7 +66,7 @@ and 6 rely on that. `prover_final_trace` is the only dispute job that breaks the
 | Dispatcher stops after `commit_checkpoint` and before `complete_job` | the committed log, which already has the decision | panics | **still panics** |
 | Dispatcher stops during the copy loop | possibly a truncated `challenge_log.json` | not tested | not tested |
 
-The third row was checked with the patch applied: `prover_final_trace` run again on its committed
+The third row was checked with the fix applied: `prover_final_trace` run again on its committed
 output panics at `nary_search.rs:144`. A round job behaves the same way. `prover_get_hashes_for_round`
 run again on committed state succeeds, but appends a second entry to `hash_rounds` and
 `verifier_decisions`, and the next `prover_final_trace` panics at `:144`.

@@ -108,7 +108,7 @@ Severity rule (same as the EMU audit): if a party can win a dispute it should lo
 
 ## 7. Rollout notes
 
-* Applied: [`patches/SCR-001-002-003.diff`](patches/SCR-001-002-003.diff) and [`patches/SCR-005.diff`](patches/SCR-005.diff) were applied as is in `BitVMX-CPU`; the SCR-004 fix (diff in its ticket) in `rust-bitvmx-client`. Commits: CPU `c2a3f28`, client `a3d0e61` (both on `claudeaudit`).
+* Applied: the SCR-001/002/003 and SCR-005 fixes (diffs in their tickets) in `BitVMX-CPU`; the SCR-004 fix (diff in its ticket) in `rust-bitvmx-client`. Commits: CPU `c2a3f28`, client `a3d0e61` (both on `claudeaudit`).
 * Applied: SCR-006's preferred fix (every read challenge leaf gated on `prover_mem_witness`, see its ticket) in CPU `6736dd3` and client `ce5ea91`.
 * Applied: SCR-007 (see its ticket) in CPU `ba05476` and client `51be525`. Item 4 (`micro == 0` in the single-step leaves) changes the EXECUTE leaves; item 7 (selection-bit high nibble) changes the EXECUTE and challenge-step leaves. Item 2 makes the emulator stop on RV64 shift encodings.
 * Protocol rule (SCR-007 item 3): a prover can only prove `halt(0)`; it must not commit any other result.

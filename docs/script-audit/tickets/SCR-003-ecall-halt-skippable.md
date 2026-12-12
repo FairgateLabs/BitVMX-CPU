@@ -169,7 +169,7 @@ Before the fix, two demo tests showed the bug. `scr003_demo_halt_can_be_proven_a
              )
 ```
 
-The complete patch, [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff), was applied as is. The validation results are listed in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
+This diff was applied as is. The validation results are listed in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
 
 ## Risks / notes
 

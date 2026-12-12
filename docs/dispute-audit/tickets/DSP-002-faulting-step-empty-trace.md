@@ -1,6 +1,6 @@
 # DSP-002: A prover claiming success past a faulting step wins
 
-* **Status:** Fixed in CPU `ab8a18a` (`claudeaudit`), as in the patch [`DSP-002.diff`](../patches/DSP-002.diff).
+* **Status:** Fixed in CPU `ab8a18a` (`claudeaudit`).
 * **Severity:** Critical. It needs an input that makes the program fault, which the prover often
   controls.
 * **Area:**

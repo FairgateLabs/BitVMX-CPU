@@ -64,7 +64,7 @@ pub fn verify_rd_not_zero(stack: &mut StackTracker, rd: StackVariable) {
 }
 ```
 
-Applied from [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff) (also in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003)). The validation is described in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
+The full diff is in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The validation is described in [SCR-001](SCR-001-nop-leaf-no-opcode-check.md#fix-applied-together-with-scr-002-and-scr-003).
 
 ## Risks / notes
 

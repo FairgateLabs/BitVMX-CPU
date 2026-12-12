@@ -87,7 +87,7 @@ cargo test --release -p emulator --test audit_scr -- --nocapture --include-ignor
    It does **not** accept `ecall` (`0x00000073`): an ecall must go through the `ecall` leaf.
 2. **The `ecall` leaf's non-halt branch checks `opcode == 0x73`** and reads a7 (see [SCR-003](SCR-003-ecall-halt-skippable.md)).
 
-Applied from [`patches/SCR-001-002-003.diff`](../patches/SCR-001-002-003.diff); the full diff is also in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The SCR-001 part:
+The full diff is in [SCR-003](SCR-003-ecall-halt-skippable.md#combined-diff-scr-001--scr-002--scr-003). The SCR-001 part:
 
 ```rust
 pub fn verify_nop_opcode(stack: &mut StackTracker, trace_read: &STraceRead) {
