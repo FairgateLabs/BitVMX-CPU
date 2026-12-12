@@ -36,6 +36,11 @@ pub fn execute_program(
     save_non_checkpoint_steps: bool,
 ) -> (ExecutionResult, FullTrace) {
     let trace_set: Option<HashSet<u64>> = trace_list.map(|vec| vec.into_iter().collect());
+    // In trace-list mode (step queries) nothing is recorded after the highest requested step,
+    // so the execution can stop there instead of running until halt / error / limit_step.
+    let last_requested_step: Option<u64> = trace_set
+        .as_ref()
+        .and_then(|set| set.iter().max().copied());
 
     let mut traces = Vec::new();
 
@@ -83,8 +88,16 @@ pub fn execute_program(
             }
         }
 
+        // A step that faults has no trace, but the verifier still needs what it fetched and read
+        // to challenge a prover that claims it succeeded (DSP-002). Taken before executing, as a
+        // faulting instruction may already have changed a register (jalr).
+        let fault_trace = trace_set
+            .as_ref()
+            .is_some_and(|set| set.contains(&(program.step + 1)))
+            .then(|| fault_trace(program));
+
         let mut trace = match &fail_config.fail_execute {
-            Some(fe) if fe.step - 1 == program.step => {
+            Some(fe) if fe.step == program.step + 1 => {
                 program.step += 1;
                 program.pc.next_address();
                 Ok(fe.fake_trace.clone())
@@ -165,8 +178,10 @@ pub fn execute_program(
             traces.push((
                 trace
                     .as_ref()
-                    .unwrap_or(&TraceRWStep::from_step(program.step))
-                    .clone(),
+                    .ok()
+                    .cloned()
+                    .or(fault_trace)
+                    .unwrap_or_else(|| TraceRWStep::from_step(program.step)),
                 hash_hex.clone(),
             ));
             if debug {
@@ -211,6 +226,10 @@ pub fn execute_program(
         if limit_step_reached {
             break ExecutionResult::LimitStepReached(program.step);
         }
+
+        if last_requested_step.is_some_and(|last| program.step >= last) {
+            break ExecutionResult::LimitStepReached(program.step);
+        }
     };
 
     if debug && verify_on_chain {
@@ -222,6 +241,36 @@ pub fn execute_program(
     }
 
     (ret, traces)
+}
+
+/// The part of the next step's trace that is defined even if the step faults: the instruction and
+/// the registers it reads. The write and the next pc stay default, so the step hash is unchanged.
+fn fault_trace(program: &Program) -> TraceRWStep {
+    let pc = program.pc.clone();
+    // 0 if the instruction can't be fetched
+    let opcode = program.read_instruction(pc.get_address()).unwrap_or(0);
+    let micro = pc.get_micro();
+
+    let (rs1, rs2) = match riscv_decode::decode(opcode) {
+        Ok(Lb(x) | Lbu(x) | Lh(x) | Lhu(x) | Lw(x) | Jalr(x)) => (Some(x.rs1()), None),
+        // micros 3 and 7 write the word assembled in aux 1
+        Ok(Sb(x) | Sh(x) | Sw(x)) if matches!(micro, 3 | 7) => {
+            (Some(x.rs1()), Some(AUX_REGISTER_1))
+        }
+        Ok(Sb(x) | Sh(x) | Sw(x)) => (Some(x.rs1()), Some(x.rs2())),
+        Ok(Beq(x) | Bne(x) | Blt(x) | Bge(x) | Bltu(x) | Bgeu(x)) => (Some(x.rs1()), Some(x.rs2())),
+        _ => (None, None),
+    };
+    let read = |register: Option<u32>| {
+        register.map_or_else(TraceRead::default, |r| program.registers.to_trace_read(r))
+    };
+
+    TraceRWStep {
+        read_1: read(rs1),
+        read_2: read(rs2),
+        read_pc: TraceReadPC::new(pc, opcode),
+        ..TraceRWStep::from_step(program.step + 1)
+    }
 }
 
 pub fn wrapping_add(value: u32, x: u32, mask: u8) -> u32 {
@@ -246,6 +295,30 @@ pub fn wrapping_add_stype(value: u32, x: &SType) -> u32 {
     wrapping_add(value, x.imm(), 20)
 }
 
+/// Decodes an opcode, rejecting the encodings that `riscv_decode` accepts but on which the emulator
+/// and the EXECUTE leaves would not agree. The loader applies it to every word of the code
+/// sections, so a program with one of them can't be set up (DSP-004).
+pub fn decode_instruction(opcode: u32) -> Result<Instruction, ExecutionResult> {
+    let instruction = riscv_decode::decode(opcode).map_err(|e| {
+        ExecutionResult::InstructionNotImplemented(opcode, format!("undecodable: {:?}", e))
+    })?;
+
+    let reason = match instruction {
+        // Not implemented, but it is in the major opcode class of the nop leaf.
+        FenceI => "fence.i",
+        // Bit 25 is shamt bit 5 in RV64. RV32 reserves it and the script decoder rejects it
+        // (SCR-007 item 2).
+        Slli(_) | Srli(_) | Srai(_) if opcode & (1 << 25) != 0 => "RV64 shift amount",
+        // `riscv_decode` ignores funct3, but the jalr leaf requires 0.
+        Jalr(_) if (opcode >> 12) & 0b111 != 0 => "jalr with funct3 != 0",
+        _ => return Ok(instruction),
+    };
+    Err(ExecutionResult::InstructionNotImplemented(
+        opcode,
+        format!("{}: {:?}", reason, instruction),
+    ))
+}
+
 pub fn execute_step(
     program: &mut Program,
     print_program_stdout: bool,
@@ -266,7 +339,7 @@ pub fn execute_step(
         }
     };
 
-    let instruction = riscv_decode::decode(opcode).unwrap();
+    let instruction = decode_instruction(opcode)?;
 
     if debug && program.step % 100000000 < 10000 {
         info!(
@@ -361,11 +434,16 @@ pub fn op_ecall(
             }
             program.pc.next_address();
             //treat any syscall as a nop
+            // a7 is read so the script can prove this is not a halt
             (
-                TraceRead::default(),
+                read_1,
                 TraceRead::default(),
                 TraceWrite::default(),
-                MemoryWitness::default(),
+                MemoryWitness::new(
+                    MemoryAccessType::Register,
+                    MemoryAccessType::Unused,
+                    MemoryAccessType::Unused,
+                ),
             )
         }
         93 => {
@@ -393,11 +471,16 @@ pub fn op_ecall(
         _ => {
             error!("Unimplemented syscall: {}", syscall);
             program.pc.next_address();
+            // a7 is read so the script can prove this is not a halt
             (
-                TraceRead::default(),
+                read_1,
                 TraceRead::default(),
                 TraceWrite::default(),
-                MemoryWitness::default(),
+                MemoryWitness::new(
+                    MemoryAccessType::Register,
+                    MemoryAccessType::Unused,
+                    MemoryAccessType::Unused,
+                ),
             )
         }
     }

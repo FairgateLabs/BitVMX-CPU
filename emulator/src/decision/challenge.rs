@@ -1,7 +1,7 @@
 use bitvmx_cpu_definitions::{
     challenge::{ChallengeType, EquivocationKind, ProverFinalTraceType, ProverHashesAndStepType},
     constants::{CHUNK_SIZE, LAST_STEP_INIT},
-    memory::Chunk,
+    memory::{Chunk, MemoryAccessType},
     trace::{generate_initial_step_hash, hashvec_to_string, validate_step_hash, TraceRWStep},
 };
 
@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use crate::{
     decision::{
         execution_log::VerifierChallengeLog,
-        nary_search::{choose_segment, ExecutionHashes, NArySearchType},
+        nary_search::{choose_segment, ExecutionHashes, NArySearchDefinition, NArySearchType},
     },
     executor::utils::{FailConfiguration, FailSelectionBits},
     loader::program_definition::ProgramDefinition,
@@ -136,6 +136,16 @@ pub fn verifier_check_execution(
     save_non_checkpoint_steps: bool,
 ) -> Result<Option<u64>, EmulatorError> {
     let program_def = ProgramDefinition::from_config(program_definition_file)?;
+
+    // `claim_last_step` comes from the prover. The on-chain COMMITMENT script enforces
+    // 0 < claim_last_step <= max_steps, but never panic on it here (EMU-004).
+    if claim_last_step == 0 || claim_last_step > program_def.max_steps {
+        return Err(EmulatorError::ChallengeError(format!(
+            "Invalid prover claim: last_step {} must be in 1..={}",
+            claim_last_step, program_def.max_steps
+        )));
+    }
+
     let (result, last_step, last_hash) = program_def.get_execution_result(
         input.clone(),
         input_checkpoint_path,
@@ -143,6 +153,9 @@ pub fn verifier_check_execution(
         fail_config,
         save_non_checkpoint_steps,
     )?;
+    if last_step == 0 {
+        return Err(EmulatorError::CantObtainTrace);
+    }
 
     let input_is_valid = result == ExecutionResult::Halt(0, last_step);
     let same_step_and_hash = last_step == claim_last_step && last_hash == claim_last_hash;
@@ -166,8 +179,6 @@ pub fn verifier_check_execution(
 
     warn!("There is a discrepancy between the prover and verifier execution");
     warn!("This execution will be challenged");
-
-    assert!(claim_last_step > 0 && last_step > 0);
 
     // we use the minimum agreed step (that is one before the disagreement)
     let step_to_challenge = claim_last_step.min(last_step) - 1;
@@ -276,15 +287,16 @@ pub fn prover_final_trace(
 
     nary_log.base_step = final_step;
     nary_log.verifier_decisions.push(final_bits - 1);
-    challenge_log.save(input_checkpoint_path)?;
 
+    // Only the output log is written: the input log is the committed state, and the job must
+    // give the same result if it runs again (DSP-003).
     if let ProverHashesAndStepType::HashesAndStep {
         step_hash,
         next_hash,
         step,
-    } = prover_get_hashes_and_step(
-        program_definition_file,
-        input_checkpoint_path,
+    } = hashes_and_step(
+        &mut challenge_log,
+        &nary_def,
         NArySearchType::ConflictStep,
         None,
         fail_config.clone(),
@@ -308,6 +320,7 @@ pub fn prover_final_trace(
             step,
         })
     } else {
+        challenge_log.save(output_checkpoint_path)?;
         Ok(ProverFinalTraceType::ChallengeStep)
     }
 }
@@ -320,12 +333,26 @@ pub fn prover_get_hashes_and_step(
     fail_config: Option<FailConfiguration>,
 ) -> Result<ProverHashesAndStepType, EmulatorError> {
     let mut challenge_log = ProverChallengeLog::load(input_checkpoint_path)?;
+    let program_def = ProgramDefinition::from_config(program_definition_file)?;
+    hashes_and_step(
+        &mut challenge_log,
+        &program_def.nary_def(),
+        nary_type,
+        final_bits,
+        fail_config,
+    )
+}
+
+fn hashes_and_step(
+    challenge_log: &mut ProverChallengeLog,
+    nary_def: &NArySearchDefinition,
+    nary_type: NArySearchType,
+    final_bits: Option<u32>,
+    fail_config: Option<FailConfiguration>,
+) -> Result<ProverHashesAndStepType, EmulatorError> {
     let last_step = challenge_log.execution.last_step;
     let conflict_step = challenge_log.conflict_step_log.base_step - 1;
     let nary_log = challenge_log.get_nary_log(nary_type);
-
-    let program_def = ProgramDefinition::from_config(program_definition_file)?;
-    let nary_def = program_def.nary_def();
 
     let total_rounds = nary_def.total_rounds();
 
@@ -466,8 +493,12 @@ pub fn verifier_choose_challenge(
     let nary_last_round = return_script_parameters.then_some(nary_def.nary_last_round);
     let rounds = return_script_parameters.then_some(nary_def.total_rounds());
 
-    if (prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
-        || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash)
+    // The hash of step 0 is the fixed initial hash: it is not revealed in any round, so there is
+    // no earlier signature to equivocate against, and nothing on chain binds the resigned value
+    // (trace_hash_zero hardcodes the initial hash). Ignore it (DSP-001).
+    if step != 0
+        && ((prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
+            || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash))
     {
         let (round, index) = *mapping.get(&step).unwrap();
 
@@ -659,8 +690,15 @@ pub fn verifier_choose_challenge(
     let prover_read_step_1 = prover_read_1.last_step;
     let prover_read_step_2 = prover_read_2.last_step;
 
-    let is_read_1_future = prover_read_step_1 > step && prover_read_step_1 != LAST_STEP_INIT;
-    let is_read_2_future = prover_read_step_2 > step && prover_read_step_2 != LAST_STEP_INIT;
+    // only reads the instruction actually uses: the EXECUTE leaves don't bind the contents of
+    // unused read slots, and the read challenge leaves reject them (SCR-006)
+    let is_read_1_used = trace.mem_witness.read_1() != MemoryAccessType::Unused;
+    let is_read_2_used = trace.mem_witness.read_2() != MemoryAccessType::Unused;
+
+    let is_read_1_future =
+        is_read_1_used && prover_read_step_1 > step && prover_read_step_1 != LAST_STEP_INIT;
+    let is_read_2_future =
+        is_read_2_used && prover_read_step_2 > step && prover_read_step_2 != LAST_STEP_INIT;
 
     if ((is_read_1_future || is_read_2_future) && force == ForceChallenge::No)
         || force == ForceChallenge::FutureRead
@@ -672,12 +710,13 @@ pub fn verifier_choose_challenge(
             prover_read_step_1,
             prover_read_step_2,
             read_selector,
+            prover_mem_witness: trace.mem_witness.clone(),
         });
     }
 
-    // check const read value
-    let is_read_1_conflict = prover_read_1.value != my_trace.read_1.value;
-    let is_read_2_conflict = prover_read_2.value != my_trace.read_2.value;
+    // check const read value, only for used reads (see above)
+    let is_read_1_conflict = is_read_1_used && prover_read_1.value != my_trace.read_1.value;
+    let is_read_2_conflict = is_read_2_used && prover_read_2.value != my_trace.read_2.value;
 
     if ((is_read_1_conflict || is_read_2_conflict) && force == ForceChallenge::No)
         || force == ForceChallenge::InputData
@@ -723,8 +762,9 @@ pub fn verifier_choose_challenge(
                     prover_read_2,
                     address: conflict_address,
                     input_for_address: value,
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
-            } else if (section.initialized && force == ForceChallenge::No)
+            } else if ((section.initialized || section.registers) && force == ForceChallenge::No)
                 || force == ForceChallenge::InitializedData
             {
                 info!("Verifier choose to challenge invalid INITIALIZED DATA");
@@ -739,6 +779,7 @@ pub fn verifier_choose_challenge(
                     chunk_index,
                     chunk: return_script_parameters
                         .then_some(initialized_chunks[chunk_index as usize].clone()),
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
             } else if (!section.initialized && force == ForceChallenge::No)
                 || force == ForceChallenge::UninitializedData
@@ -751,6 +792,7 @@ pub fn verifier_choose_challenge(
                     prover_read_2,
                     read_selector,
                     sections: return_script_parameters.then_some(uninitilized_sections),
+                    prover_mem_witness: trace.mem_witness.clone(),
                 });
             }
         } else {
@@ -761,6 +803,14 @@ pub fn verifier_choose_challenge(
             } else {
                 conflict_last_step.max(my_conflict_last_step)
             };
+
+            // A read last_step of 0 can't be published (the EXECUTE leaves reject it, EMU-003),
+            // but never underflow on prover-controlled data
+            if step_to_challenge == 0 {
+                return Err(EmulatorError::ChallengeError(
+                    "read value challenge with last_step 0".to_string(),
+                ));
+            }
 
             let mut bits = nary_def.step_bits_for_round(1, step_to_challenge - 1);
 
@@ -838,8 +888,11 @@ pub fn verifier_choose_challenge_for_read_challenge(
     let nary_last_round = return_script_parameters.then_some(nary_def.nary_last_round);
     let rounds = return_script_parameters.then_some(nary_def.total_rounds());
 
-    if (prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
-        || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash)
+    // Step 0 was never revealed, so it can't be proven with a resign leaf. A bad resigned
+    // initial hash is challenged with correct_hash below (DSP-001).
+    if challenge_step != 0
+        && ((prover_step_hash != resigned_step_hash && force == ForceChallenge::No)
+            || force == ForceChallenge::EquivocationResign(EquivocationKind::StepHash))
     {
         let (round, index) = *mapping.get(&challenge_step).unwrap();
 
@@ -906,6 +959,15 @@ pub fn verifier_choose_challenge_for_read_challenge(
     info!("execution: {:?}", my_execution);
     let my_trace = my_execution[0].0.clone();
 
+    // At step 0 both round hashes are the initial hash, so a bad value only shows in the
+    // resigned one, which is what the leaf receives (DSP-001).
+    let bad_initial_hash = challenge_step == 0 && resigned_step_hash != my_step_hash;
+    let prover_step_hash = if bad_initial_hash {
+        resigned_step_hash.to_string()
+    } else {
+        prover_step_hash
+    };
+
     if (prover_step_hash != my_step_hash && force == ForceChallenge::No)
         || force == ForceChallenge::CorrectHash
     {
@@ -925,6 +987,7 @@ pub fn verifier_choose_challenge_for_read_challenge(
         let prover_read_1 = conflict_step_trace.read_1;
         let prover_read_2 = conflict_step_trace.read_2;
         let read_selector = verifier_log.read_selector;
+        let prover_mem_witness = conflict_step_trace.mem_witness;
 
         return Ok(ChallengeType::ReadValue {
             prover_read_1,
@@ -935,6 +998,7 @@ pub fn verifier_choose_challenge_for_read_challenge(
             prover_next_hash,
             prover_write_step_tk: challenge_step,
             prover_conflict_step_tk: conflict_step_log.step_to_challenge,
+            prover_mem_witness,
         });
     }
 

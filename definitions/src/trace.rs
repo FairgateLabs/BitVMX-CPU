@@ -37,11 +37,24 @@ impl ProgramCounter {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraceRead {
     pub address: u32,
     pub value: u32,
     pub last_step: u64,
+}
+
+// The default TraceRead is what the emulator puts in an unused read slot. It uses
+// LAST_STEP_INIT, never 0: nothing is written at step 0 (the initial state), so the
+// EXECUTE leaves reject any trace with a read last_step of 0 (EMU-003).
+impl Default for TraceRead {
+    fn default() -> Self {
+        TraceRead {
+            address: 0,
+            value: 0,
+            last_step: crate::constants::LAST_STEP_INIT,
+        }
+    }
 }
 
 impl TraceRead {

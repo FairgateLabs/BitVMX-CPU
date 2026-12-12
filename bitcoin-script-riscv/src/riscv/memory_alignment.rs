@@ -177,7 +177,8 @@ pub fn create_alignment_table(
     instruction: &Instruction,
     round: u8,
 ) -> WordTable {
-    //TODO: Assert valid alignment in runtime
+    // The alignment comes from `align_memory`, which reduces the address modulo 4, so it is
+    // always 0..=3 and indexes one of the four table entries.
     match round {
         1 => match instruction {
             Sb(_) => WordTable::new(
@@ -214,7 +215,8 @@ pub fn create_alignment_table_2(
     instruction: &Instruction,
     round: u8,
 ) -> WordTable {
-    //TODO: Assert valid alignment in runtime
+    // The alignment comes from `align_memory`, which reduces the address modulo 4, so it is
+    // always 0..=3 and indexes one of the four table entries.
     match round {
         1 => match instruction {
             Sb(_) => WordTable::new(

@@ -52,7 +52,9 @@ impl FailRead {
         }
 
         Self {
-            step: parse_value::<u64>(&args[0]) - 1,
+            step: parse_value::<u64>(&args[0])
+                .checked_sub(1)
+                .expect("fail-read step must be >= 1"),
             address_original: parse_value::<u32>(&args[1]),
             value: parse_value::<u32>(&args[2]),
             modified_address: parse_value::<u32>(&args[3]),
@@ -193,7 +195,8 @@ pub struct FailExecute {
 impl FailExecute {
     pub fn new(args: &[String]) -> Self {
         Self {
-            step: parse_value::<u64>(&args[0]) - 1,
+            // same meaning as the struct field: the step whose trace is replaced
+            step: parse_value::<u64>(&args[0]),
             fake_trace: TraceRWStep::from_str(&args[1]).unwrap(),
         }
     }

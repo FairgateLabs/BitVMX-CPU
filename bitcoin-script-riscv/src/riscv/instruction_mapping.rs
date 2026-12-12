@@ -61,8 +61,11 @@ pub fn requires_witness(instruction: &Instruction) -> bool {
     matches!(instruction, Div(_) | Divu(_) | Rem(_) | Remu(_))
 }
 
-pub fn get_key_from_instruction_and_micro(instruction: &Instruction, micro: u8) -> String {
-    match instruction {
+/// The leaf key of a decoded instruction, or `None` when no leaf implements it (CSR
+/// instructions, `Illegal`, `mret`, ...). `riscv_decode` decodes these, but the emulator
+/// returns `InstructionNotImplemented` for them, so they never appear in a trace (SCR-007).
+pub fn get_key_from_instruction_and_micro(instruction: &Instruction, micro: u8) -> Option<String> {
+    let key = match instruction {
         Beq(_) => "beq".to_string(),
         Bne(_) => "bne".to_string(),
         Blt(_) => "blt".to_string(),
@@ -121,14 +124,15 @@ pub fn get_key_from_instruction_and_micro(instruction: &Instruction, micro: u8) 
         Ecall => "ecall".to_string(),
         Ebreak => "nop".to_string(),
 
-        _ => panic!("Instruction not supported {:?}", instruction),
-    }
+        _ => return None,
+    };
+    Some(key)
 }
 
 pub fn get_key_from_opcode(opcode: u32, micro: u8) -> Option<String> {
     let instruction = riscv_decode::decode(opcode);
     match instruction {
-        Ok(instruction) => Some(get_key_from_instruction_and_micro(&instruction, micro)),
+        Ok(instruction) => get_key_from_instruction_and_micro(&instruction, micro),
         Err(_) => None,
     }
 }
@@ -241,7 +245,8 @@ pub fn create_verification_script_mapping(base_register_address: u32) -> Instruc
     let sample = generate_sample_instructions();
     let mut mapping = HashMap::new();
     for (instruction, micro) in sample {
-        let key = get_key_from_instruction_and_micro(&instruction, micro);
+        let key = get_key_from_instruction_and_micro(&instruction, micro)
+            .expect("sample instructions all have a leaf");
         let requires_witness = requires_witness(&instruction);
         let script = generate_verification_script(
             &instruction,
@@ -264,7 +269,7 @@ mod tests {
         let sample = generate_sample_instructions();
         let size = sample.len();
         for (instruction, micro) in sample {
-            let key = get_key_from_instruction_and_micro(&instruction, micro);
+            let key = get_key_from_instruction_and_micro(&instruction, micro).unwrap();
             const REGISTERS_BASE_ADDRESS: u32 = 0xF000_0000;
             println!(
                 "Instruction: {:?}, Micro: {}, Key: {},",

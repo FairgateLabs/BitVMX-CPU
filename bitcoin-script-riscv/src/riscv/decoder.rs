@@ -2,8 +2,9 @@ use bitcoin_script_stack::stack::{StackTracker, StackVariable};
 
 use super::script_utils::*;
 
-//TODO: Security check. The rs1, rs2, rd should be in 0-31 range.
-//Aux registers are only accessible on specific instructions
+// rs1, rs2 and rd are 5-bit fields of the opcode, so they are always in 0..=31 and the
+// register address `reg * 4` is at most 124. The aux registers (0x80, 0x84) are only
+// reached through constants in the load/store micro-instructions, never through a field.
 
 // input: it assumes the register is encoded in 5 bits from 3 to 7
 // to convert into the number of the register, we need to shift 3 bits to the right

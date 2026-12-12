@@ -11,8 +11,9 @@ use crate::riscv::{
     memory_alignment::{is_aligned, load_lower_half_nibble_table, load_upper_half_nibble_table},
     script_utils::{
         address_in_sections, address_not_in_sections, get_selected_vars,
-        increment_decisions_in_altstack, increment_var, is_lower_than,
-        var_to_decisions_in_altstack, verify_wrong_chunk_value, witness_equals, StackTables,
+        increment_decisions_in_altstack, increment_var, is_lower_than, read_is_used,
+        var_to_decisions_in_altstack, verify_selected_read_used, verify_wrong_chunk_value,
+        witness_equals, StackTables,
     },
 };
 
@@ -25,9 +26,24 @@ use crate::riscv::{
 
 // TODO: Implement multi value challange, using base address - address to pick value
 
+// Consumes the memory witness (on top of the stack) and moves read_1_used and then read_2_used to
+// the altstack, so read_2_used comes back first. An unused read holds default values that no
+// EXECUTE leaf binds, so a read challenge may only use a read the witness marks as used (SCR-006).
+fn reads_used_to_altstack(stack: &mut StackTracker, memory_witness: StackVariable) {
+    let upper_half_nibble_table = load_upper_half_nibble_table(stack);
+    let lower_half_nibble_table = load_lower_half_nibble_table(stack);
+    read_is_used(stack, &upper_half_nibble_table, 1, &memory_witness);
+    read_is_used(stack, &lower_half_nibble_table, 0, &memory_witness);
+    stack.to_altstack(); // read_1_used
+    stack.to_altstack(); // read_2_used
+    stack.drop(lower_half_nibble_table);
+    stack.drop(upper_half_nibble_table);
+    stack.drop(memory_witness);
+}
+
 // One input value equivocation challenge
-// [WOTS_INPUT_DATA[address]|WOTS_PROVER_READ_ADD_1|WOTS_PROVER_READ_VALUE_1|WOTS_PROVER_LAST_STEP_1|WOTS_PROVER_READ_ADD_2|WOTS_PROVER_READ_VALUE_2|WOTS_PROVER_LAST_STEP_2]
-// If STEP_1 == INIT && ADD_1 == const_address && VALUE_1 != [WOTS_INPUT_DATA[address] || STEP_2 == INIT && ADD_2 == const_address && VALUE_2 != [WOTS_INPUT_DATA[address]  => verifier wins
+// [WOTS_INPUT_DATA[address]|WOTS_PROVER_READ_ADD_1|WOTS_PROVER_READ_VALUE_1|WOTS_PROVER_LAST_STEP_1|WOTS_PROVER_READ_ADD_2|WOTS_PROVER_READ_VALUE_2|WOTS_PROVER_LAST_STEP_2|WOTS_PROVER_MEM_WITNESS]
+// If READ_1 used && STEP_1 == INIT && ADD_1 == const_address && VALUE_1 != [WOTS_INPUT_DATA[address] || READ_2 used && STEP_2 == INIT && ADD_2 == const_address && VALUE_2 != [WOTS_INPUT_DATA[address]  => verifier wins
 pub fn input_challenge(stack: &mut StackTracker, address: u32) {
     stack.clear_definitions();
 
@@ -41,6 +57,9 @@ pub fn input_challenge(stack: &mut StackTracker, address: u32) {
     let read_2 = stack.define(8, "prover_read_value_2");
     let prover_step_2 = stack.define(16, "prover_last_step_2");
 
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    reads_used_to_altstack(stack, mem_witness);
+
     //compares agaisnt read_2
     let init = stack.number_u64(LAST_STEP_INIT);
     stack.equality(prover_step_2, true, init, true, true, false);
@@ -49,6 +68,8 @@ pub fn input_challenge(stack: &mut StackTracker, address: u32) {
     let const_address = stack.number_u32(address);
     stack.equality(add_2, true, const_address, true, true, false);
     stack.op_booland();
+    stack.op_booland();
+    stack.from_altstack(); // read_2_used
     stack.op_booland();
 
     //compares agaisnt read_1
@@ -61,15 +82,17 @@ pub fn input_challenge(stack: &mut StackTracker, address: u32) {
 
     stack.op_booland();
     stack.op_booland();
+    stack.from_altstack(); // read_1_used
+    stack.op_booland();
 
     //one of the two needs to be right
     stack.op_boolor();
     stack.op_verify();
 }
 
-// One rom value equivocation challenge
-// [WOTS_PROVER_READ_ADD_1|WOTS_PROVER_READ_VALUE_1|WOTS_PROVER_LAST_STEP_1|WOTS_PROVER_READ_ADD_2|WOTS_PROVER_READ_VALUE_2|WOTS_PROVER_LAST_STEP_2]
-// If STEP_1 == INIT && ADD_1 == const_address && VALUE_1 != const_value || STEP_2 == INIT && ADD_2 == const_address && VALUE_2 != const_value  => verifier wins
+// One rom value equivocation challenge (used for constant input words)
+// [WOTS_PROVER_READ_ADD_1|WOTS_PROVER_READ_VALUE_1|WOTS_PROVER_LAST_STEP_1|WOTS_PROVER_READ_ADD_2|WOTS_PROVER_READ_VALUE_2|WOTS_PROVER_LAST_STEP_2|WOTS_PROVER_MEM_WITNESS]
+// If READ_1 used && STEP_1 == INIT && ADD_1 == const_address && VALUE_1 != const_value || READ_2 used && STEP_2 == INIT && ADD_2 == const_address && VALUE_2 != const_value  => verifier wins
 pub fn rom_challenge(stack: &mut StackTracker, address: u32, value: u32) {
     stack.clear_definitions();
     let add_1 = stack.define(8, "prover_read_add_1");
@@ -80,6 +103,9 @@ pub fn rom_challenge(stack: &mut StackTracker, address: u32, value: u32) {
     let read_2 = stack.define(8, "prover_read_value_2");
     let prover_step_2 = stack.define(16, "prover_last_step_2");
 
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    reads_used_to_altstack(stack, mem_witness);
+
     //compares agaisnt read_2
     let init = stack.number_u64(LAST_STEP_INIT);
     stack.equality(prover_step_2, true, init, true, true, false);
@@ -88,6 +114,8 @@ pub fn rom_challenge(stack: &mut StackTracker, address: u32, value: u32) {
     let const_address = stack.number_u32(address);
     stack.equality(add_2, true, const_address, true, true, false);
     stack.op_booland();
+    stack.op_booland();
+    stack.from_altstack(); // read_2_used
     stack.op_booland();
 
     //compares agaisnt read_1
@@ -99,6 +127,8 @@ pub fn rom_challenge(stack: &mut StackTracker, address: u32, value: u32) {
     stack.equality(add_1, true, const_address, true, true, false);
 
     stack.op_booland();
+    stack.op_booland();
+    stack.from_altstack(); // read_1_used
     stack.op_booland();
 
     //one of the two needs to be right
@@ -458,6 +488,10 @@ pub fn initialized_challenge(stack: &mut StackTracker, chunk: &Chunk) {
 
     let read_selector = stack.define(1, "read_selector");
 
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    verify_selected_read_used(stack, &mem_witness, &read_selector);
+    stack.drop(mem_witness);
+
     let [read_addr, read_value, read_step] = get_selected_vars(
         stack,
         [read_addr_1, read_value_1, read_step_1],
@@ -489,6 +523,10 @@ pub fn uninitialized_challenge(
     let read_step_2 = stack.define(16, "prover_read_step_2");
 
     let read_selector = stack.define(1, "read_selector");
+
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    verify_selected_read_used(stack, &mem_witness, &read_selector);
+    stack.drop(mem_witness);
 
     let [read_addr, read_value, read_step] = get_selected_vars(
         stack,
@@ -534,6 +572,10 @@ pub fn read_value_challenge(stack: &mut StackTracker) {
 
     let write_step = stack.define(16, "prover_write_step_tk");
     let conflict_step = stack.define(16, "prover_conflict_step_tk");
+
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    verify_selected_read_used(stack, &mem_witness, &read_selector);
+    stack.drop(mem_witness);
 
     let write_step_copy = stack.copy_var(write_step);
     is_lower_than(stack, write_step_copy, conflict_step, true);
@@ -622,6 +664,10 @@ pub fn future_read_challenge(stack: &mut StackTracker) {
     let read_step_2 = stack.define(16, "prover_read_step_2");
 
     let read_selector = stack.define(1, "read_selector");
+
+    let mem_witness = stack.define(2, "prover_mem_witness");
+    verify_selected_read_used(stack, &mem_witness, &read_selector);
+    stack.drop(mem_witness);
 
     let [read_step] = get_selected_vars(stack, [read_step_1], [read_step_2], read_selector);
 
@@ -839,6 +885,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             prover_read_2,
             address,
             input_for_address,
+            prover_mem_witness,
         } => {
             stack.number_u32(*input_for_address); //TODO: this should make input_wots[address]
             stack.number_u32(prover_read_1.address);
@@ -849,6 +896,8 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             stack.number_u32(prover_read_2.value);
             stack.number_u64(prover_read_2.last_step);
 
+            stack.byte(prover_mem_witness.byte());
+
             input_challenge(&mut stack, *address);
         }
         ChallengeType::InitializedData {
@@ -857,6 +906,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             read_selector,
             chunk_index: _,
             chunk,
+            prover_mem_witness,
         } => {
             stack.number_u32(prover_read_1.address);
             stack.number_u32(prover_read_1.value);
@@ -867,6 +917,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             stack.number_u64(prover_read_2.last_step);
 
             stack.number(*read_selector);
+            stack.byte(prover_mem_witness.byte());
 
             initialized_challenge(&mut stack, chunk.as_ref().unwrap());
         }
@@ -875,6 +926,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             prover_read_2,
             read_selector,
             sections,
+            prover_mem_witness,
         } => {
             stack.number_u32(prover_read_1.address);
             stack.number_u32(prover_read_1.value);
@@ -885,22 +937,9 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             stack.number_u64(prover_read_2.last_step);
 
             stack.number(*read_selector);
+            stack.byte(prover_mem_witness.byte());
 
             uninitialized_challenge(&mut stack, sections.as_ref().unwrap());
-        }
-        ChallengeType::RomData {
-            prover_read_1,
-            prover_read_2,
-            address,
-            input_for_address,
-        } => {
-            stack.number_u32(prover_read_1.address);
-            stack.number_u32(prover_read_1.value);
-            stack.number_u64(prover_read_1.last_step);
-            stack.number_u32(prover_read_2.address);
-            stack.number_u32(prover_read_2.value);
-            stack.number_u64(prover_read_2.last_step);
-            rom_challenge(&mut stack, *address, *input_for_address);
         }
         ChallengeType::AddressesSections {
             prover_read_1,
@@ -932,11 +971,13 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             prover_read_step_1,
             prover_read_step_2,
             read_selector,
+            prover_mem_witness,
         } => {
             stack.number_u64(*prover_conflict_step_tk);
             stack.number_u64(*prover_read_step_1);
             stack.number_u64(*prover_read_step_2);
             stack.number(*read_selector);
+            stack.byte(prover_mem_witness.byte());
 
             future_read_challenge(&mut stack);
         }
@@ -949,6 +990,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
             prover_next_hash,
             prover_write_step_tk,
             prover_conflict_step_tk,
+            prover_mem_witness,
         } => {
             stack.number_u32(prover_read_1.address);
             stack.number_u32(prover_read_1.value);
@@ -971,6 +1013,7 @@ pub fn execute_challenge(challege_type: &ChallengeType) -> bool {
 
             stack.number_u64(*prover_write_step_tk);
             stack.number_u64(*prover_conflict_step_tk);
+            stack.byte(prover_mem_witness.byte());
 
             read_value_challenge(&mut stack);
         }
@@ -1423,6 +1466,22 @@ mod tests {
     }
 
     fn test_rom_aux(read_1: &TraceRead, read_2: &TraceRead, rom_add: u32, rom_value: u32) -> bool {
+        test_rom_witness_aux(
+            read_1,
+            read_2,
+            rom_add,
+            rom_value,
+            &MemoryWitness::registers(),
+        )
+    }
+
+    fn test_rom_witness_aux(
+        read_1: &TraceRead,
+        read_2: &TraceRead,
+        rom_add: u32,
+        rom_value: u32,
+        witness: &MemoryWitness,
+    ) -> bool {
         let mut stack = StackTracker::new();
 
         stack.number_u32(read_1.address);
@@ -1431,6 +1490,7 @@ mod tests {
         stack.number_u32(read_2.address);
         stack.number_u32(read_2.value);
         stack.number_u64(read_2.last_step);
+        stack.byte(witness.byte());
 
         rom_challenge(&mut stack, rom_add, rom_value);
 
@@ -1477,6 +1537,22 @@ mod tests {
         address: u32,
         input_for_address: u32,
     ) -> bool {
+        test_input_witness_aux(
+            read_1,
+            read_2,
+            address,
+            input_for_address,
+            &MemoryWitness::registers(),
+        )
+    }
+
+    fn test_input_witness_aux(
+        read_1: &TraceRead,
+        read_2: &TraceRead,
+        address: u32,
+        input_for_address: u32,
+        witness: &MemoryWitness,
+    ) -> bool {
         let mut stack = StackTracker::new();
 
         stack.number_u32(input_for_address);
@@ -1486,6 +1562,7 @@ mod tests {
         stack.number_u32(read_2.address);
         stack.number_u32(read_2.value);
         stack.number_u64(read_2.last_step);
+        stack.byte(witness.byte());
 
         input_challenge(&mut stack, address);
 
@@ -1965,6 +2042,22 @@ mod tests {
         read_selector: u32,
         chunk: &Chunk,
     ) -> bool {
+        test_initialized_witness_aux(
+            read_1,
+            read_2,
+            read_selector,
+            chunk,
+            &MemoryWitness::registers(),
+        )
+    }
+
+    fn test_initialized_witness_aux(
+        read_1: &TraceRead,
+        read_2: &TraceRead,
+        read_selector: u32,
+        chunk: &Chunk,
+        witness: &MemoryWitness,
+    ) -> bool {
         let mut stack = StackTracker::new();
 
         stack.number_u32(read_1.address);
@@ -1976,6 +2069,7 @@ mod tests {
         stack.number_u64(read_2.last_step);
 
         stack.number(read_selector);
+        stack.byte(witness.byte());
 
         initialized_challenge(&mut stack, chunk);
 
@@ -2033,6 +2127,22 @@ mod tests {
         read_selector: u32,
         sections: &SectionDefinition,
     ) -> bool {
+        test_uninitialized_witness_aux(
+            read_1,
+            read_2,
+            read_selector,
+            sections,
+            &MemoryWitness::registers(),
+        )
+    }
+
+    fn test_uninitialized_witness_aux(
+        read_1: &TraceRead,
+        read_2: &TraceRead,
+        read_selector: u32,
+        sections: &SectionDefinition,
+        witness: &MemoryWitness,
+    ) -> bool {
         let mut stack = StackTracker::new();
 
         stack.number_u32(read_1.address);
@@ -2044,6 +2154,7 @@ mod tests {
         stack.number_u64(read_2.last_step);
 
         stack.number(read_selector);
+        stack.byte(witness.byte());
 
         uninitialized_challenge(&mut stack, sections);
 
@@ -2155,12 +2266,22 @@ mod tests {
     }
 
     fn test_future_read_aux(step: u64, read_step: u64) -> bool {
+        test_future_read_witness_aux(step, read_step, 1, &MemoryWitness::registers())
+    }
+
+    fn test_future_read_witness_aux(
+        step: u64,
+        read_step: u64,
+        read_selector: u32,
+        witness: &MemoryWitness,
+    ) -> bool {
         let stack = &mut StackTracker::new();
 
         stack.number_u64(step);
         stack.number_u64(read_step); // read_1_step
         stack.number_u64(read_step); // read_2_step
-        stack.number(1); // read_selector
+        stack.number(read_selector);
+        stack.byte(witness.byte());
 
         future_read_challenge(stack);
 
@@ -2192,6 +2313,29 @@ mod tests {
         write_step: u64,
         conflict_step: u64,
     ) -> bool {
+        test_read_value_witness_aux(
+            read,
+            trace,
+            step_hash,
+            next_hash,
+            write_step,
+            conflict_step,
+            1,
+            &MemoryWitness::registers(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn test_read_value_witness_aux(
+        read: TraceRead,
+        trace: &TraceStep,
+        step_hash: &str,
+        next_hash: &str,
+        write_step: u64,
+        conflict_step: u64,
+        read_selector: u32,
+        witness: &MemoryWitness,
+    ) -> bool {
         let stack = &mut StackTracker::new();
 
         stack.number_u32(read.address);
@@ -2202,7 +2346,7 @@ mod tests {
         stack.number_u32(read.value);
         stack.number_u64(read.last_step);
 
-        stack.number(1);
+        stack.number(read_selector);
 
         stack.hexstr_as_nibbles(&step_hash);
 
@@ -2217,6 +2361,7 @@ mod tests {
         // so we have to decrement it because the challenge expects it to be one less
         stack.number_u64(write_step - 1);
         stack.number_u64(conflict_step);
+        stack.byte(witness.byte());
 
         read_value_challenge(stack);
 
@@ -2339,6 +2484,175 @@ mod tests {
             write_step,
             conflict_step
         ));
+    }
+
+    // SCR-006: every read challenge only applies to a read the prover's memory witness marks as
+    // used. Each case below wins with the read used and must lose with the same read unused.
+    #[test]
+    fn test_read_challenges_reject_unused_read() {
+        use MemoryAccessType::{Register, Unused};
+        let used = &MemoryWitness::registers();
+        let read_1_unused = &MemoryWitness::new(Unused, Register, Register);
+        let read_2_unused = &MemoryWitness::new(Register, Unused, Register);
+        let all_unused = &MemoryWitness::default();
+
+        // input / rom (constant input): both reads conflict
+        let read = TraceRead::new(0x0000_0002, 0x1234_5678, LAST_STEP_INIT);
+        let other = TraceRead::new(0x0000_0005, 0x1234_0000, LAST_STEP_INIT);
+        assert!(test_input_witness_aux(&read, &read, 2, 0x1234_0000, used));
+        assert!(test_input_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            read_1_unused
+        ));
+        assert!(test_input_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            read_2_unused
+        ));
+        assert!(!test_input_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            all_unused
+        ));
+        // only read_1 conflicts / only read_2 conflicts
+        assert!(!test_input_witness_aux(
+            &read,
+            &other,
+            2,
+            0x1234_0000,
+            read_1_unused
+        ));
+        assert!(!test_input_witness_aux(
+            &other,
+            &read,
+            2,
+            0x1234_0000,
+            read_2_unused
+        ));
+        assert!(test_rom_witness_aux(&read, &read, 2, 0x1234_0000, used));
+        assert!(test_rom_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            read_1_unused
+        ));
+        assert!(test_rom_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            read_2_unused
+        ));
+        assert!(!test_rom_witness_aux(
+            &read,
+            &read,
+            2,
+            0x1234_0000,
+            all_unused
+        ));
+        assert!(!test_rom_witness_aux(
+            &read,
+            &other,
+            2,
+            0x1234_0000,
+            read_1_unused
+        ));
+        assert!(!test_rom_witness_aux(
+            &other,
+            &read,
+            2,
+            0x1234_0000,
+            read_2_unused
+        ));
+
+        // initialized: both reads conflict, the selector picks one
+        let chunk = &Chunk {
+            base_addr: 0x1000_0000,
+            data: vec![0x1111_1111, 0x2222_2222],
+        };
+        let read_1 = TraceRead::new(0x1000_0000, 0x1234_5678, LAST_STEP_INIT);
+        let read_2 = TraceRead::new(0x1000_0004, 0x1234_5678, LAST_STEP_INIT);
+        for (selector, unused) in [(1, read_1_unused), (2, read_2_unused)] {
+            assert!(test_initialized_witness_aux(
+                &read_1, &read_2, selector, chunk, used
+            ));
+            assert!(!test_initialized_witness_aux(
+                &read_1, &read_2, selector, chunk, unused
+            ));
+            assert!(!test_initialized_witness_aux(
+                &read_1, &read_2, selector, chunk, all_unused
+            ));
+        }
+        // the other read being unused doesn't matter
+        assert!(test_initialized_witness_aux(
+            &read_1,
+            &read_2,
+            1,
+            chunk,
+            read_2_unused
+        ));
+        assert!(test_initialized_witness_aux(
+            &read_1,
+            &read_2,
+            2,
+            chunk,
+            read_1_unused
+        ));
+
+        // uninitialized
+        let sections = &SectionDefinition {
+            ranges: vec![(0x1000_0000, 0x2000_0000)],
+        };
+        let read_1 = TraceRead::new(0x1000_0000, 5, LAST_STEP_INIT);
+        let read_2 = TraceRead::new(0x1000_0004, 6, LAST_STEP_INIT);
+        for (selector, unused) in [(1, read_1_unused), (2, read_2_unused)] {
+            assert!(test_uninitialized_witness_aux(
+                &read_1, &read_2, selector, sections, used
+            ));
+            assert!(!test_uninitialized_witness_aux(
+                &read_1, &read_2, selector, sections, unused
+            ));
+        }
+
+        // future_read
+        for (selector, unused) in [(1, read_1_unused), (2, read_2_unused)] {
+            assert!(test_future_read_witness_aux(100, 101, selector, used));
+            assert!(!test_future_read_witness_aux(100, 101, selector, unused));
+        }
+
+        // read_value: a newer write to the read address with a correct hash
+        let hash = "e2f115006467b4b1b2b27612bbfd40ed3bc8299b";
+        let next_hash = "345721506e79c53d2549fc63d02ba8fc3b17efa4";
+        let trace = &TraceStep::new(
+            TraceWrite::new(0xf0000028, 1),
+            ProgramCounter::new(0x8000010c, 0x00),
+        );
+        let read = TraceRead::new(0xf0000028, 0, 100);
+        for (selector, unused) in [(1, read_1_unused), (2, read_2_unused)] {
+            let run = |witness| {
+                test_read_value_witness_aux(
+                    read.clone(),
+                    trace,
+                    hash,
+                    next_hash,
+                    200,
+                    1000,
+                    selector,
+                    witness,
+                )
+            };
+            assert!(run(used));
+            assert!(!run(unused));
+            assert!(!run(all_unused));
+        }
     }
 
     fn test_equivocation_resign_aux(
@@ -2692,6 +3006,7 @@ mod tests {
             stack.number_u32(input.read_2.address);
             stack.number_u32(input.read_2.value);
             stack.number_u64(input.read_2.last_step);
+            stack.byte(MemoryWitness::registers().byte());
 
             input_challenge(&mut stack, input.address);
             stack.op_true();
@@ -2726,6 +3041,7 @@ mod tests {
             stack.number_u32(input.read_2.address);
             stack.number_u32(input.read_2.value);
             stack.number_u64(input.read_2.last_step);
+            stack.byte(MemoryWitness::registers().byte());
 
             rom_challenge(&mut stack, input.rom_address, input.rom_value);
             stack.op_true();

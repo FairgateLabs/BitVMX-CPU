@@ -7,7 +7,7 @@ use thiserror::Error;
 use tracing::info;
 
 use crate::{
-    decision::nary_search::NArySearchDefinition,
+    decision::nary_search::{is_valid_nary, NArySearchDefinition, MAX_NARY_SEARCH},
     executor::{
         fetcher::{execute_program, FullTrace},
         utils::FailConfiguration,
@@ -46,18 +46,69 @@ impl ProgramDefinition {
     pub fn from_config(config: &str) -> Result<Self, ProgramDefinitionError> {
         let mut program: Self = parse_config(config)?;
         program.config_path = config.to_string();
+        program.validate()?;
         Ok(program)
     }
 
+    /// Rejects a definition that a dispute could not be run with. Every user of a program
+    /// definition (the emulator commands and the client's dispute setup, starting with key
+    /// generation) loads it through `from_config`, so a bad one fails before anything is set up.
+    pub fn validate(&self) -> Result<(), ProgramDefinitionError> {
+        // The verifier's selection is signed as a byte but only its low nibble is used on
+        // chain, so with a fanout above 16 it could not post selections 16 and up and would
+        // lose on timeout.
+        if !is_valid_nary(self.nary_search) {
+            return Err(ProgramDefinitionError::BadConfig(format!(
+                "nary_search must be a power of two between 2 and {}, got {}",
+                MAX_NARY_SEARCH, self.nary_search
+            )));
+        }
+        Ok(())
+    }
+
+    /// The n-ary search geometry for this program.
+    ///
+    /// The search space must contain every step up to and including `max_steps`, because a
+    /// claim of `last_step == max_steps` is valid on-chain. `NArySearchDefinition::new` covers
+    /// steps `< 2^ceil(log2(n))`, so `n = max_steps + 1` is passed: with `max_steps == 2^k`,
+    /// `n = max_steps` would stop at `2^k - 1` (EMU-004). For non-power-of-two `max_steps` the
+    /// geometry is identical either way.
     pub fn nary_def(&self) -> NArySearchDefinition {
-        NArySearchDefinition::new(self.max_steps, self.nary_search)
+        NArySearchDefinition::new(self.max_steps + 1, self.nary_search)
     }
 
     pub fn load_program(&self) -> Result<Program, EmulatorError> {
         //extract the path from config path and concat with elf
         let elf_path = self.config_path.split("/").collect::<Vec<&str>>();
         let elf_file = format!("{}/{}", elf_path[..elf_path.len() - 1].join("/"), self.elf);
-        load_elf(&elf_file, false)
+        let program = load_elf(&elf_file, false)?;
+        self.check_input_section(&program)?;
+        Ok(program)
+    }
+
+    /// The input section must exist under its configured name (`merge_sections` must not
+    /// have merged it into another section), be a writable NOBITS section, and hold all the
+    /// declared inputs. A PROGBITS input section would keep its ELF contents in the
+    /// initialized-data chunks instead of the actual input (EMU-006).
+    fn check_input_section(&self, program: &Program) -> Result<(), EmulatorError> {
+        let name = &self.input_section_name;
+        let section = program.find_section_by_name(name).ok_or_else(|| {
+            EmulatorError::CantLoadPorgram(format!("Input section {} not found", name))
+        })?;
+        if section.is_code || section.initialized || !section.is_write {
+            return Err(EmulatorError::CantLoadPorgram(format!(
+                "Input section {} must be a writable NOBITS (zero-initialized) section",
+                name
+            )));
+        }
+        let input_size: u64 = self.inputs.iter().map(|input| input.size).sum();
+        if input_size > section.size as u64 {
+            return Err(EmulatorError::CantLoadPorgram(format!(
+                "Inputs ({} bytes) do not fit in the input section {} ({} bytes)",
+                input_size, name, section.size
+            )));
+        }
+        Ok(())
     }
 
     pub fn load_program_from_checkpoint(
@@ -73,7 +124,10 @@ impl ProgramDefinition {
             )));
         }
 
-        let checkpoint_step = (step / CHECKPOINT_SIZE) * CHECKPOINT_SIZE;
+        // A checkpoint stores the state *after* its step was executed, so the trace of
+        // that step cannot be produced from it. Load the last checkpoint strictly before
+        // `step` (step 0 is the initial state: only its hash is meaningful).
+        let checkpoint_step = (step.saturating_sub(1) / CHECKPOINT_SIZE) * CHECKPOINT_SIZE;
 
         if checkpoint_step == 0 {
             self.load_program()
@@ -241,7 +295,7 @@ impl ProgramDefinition {
             false,
         )?;
         // at least the base step should be present
-        if trace.is_empty() {
+        if trace.is_empty() || trace[0].0.step_number != step {
             return Err(EmulatorError::CantObtainTrace);
         }
 

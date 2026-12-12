@@ -31,6 +31,16 @@ impl FromStr for NArySearchType {
     }
 }
 
+/// Widest n-ary search fanout. The verifier posts each round's selection as one signed byte
+/// and the on-chain scripts use only its low nibble (the client's `join_selection_bits`
+/// requires the high nibble to be zero), so a selection must be below 16.
+pub const MAX_NARY_SEARCH: u8 = 16;
+
+/// Whether `nary` is a usable fanout: a power of two in `2..=MAX_NARY_SEARCH`.
+pub fn is_valid_nary(nary: u8) -> bool {
+    nary > 1 && nary <= MAX_NARY_SEARCH && nary.count_ones() == 1
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct NArySearchDefinition {
     pub max_steps: u64,
@@ -40,8 +50,24 @@ pub struct NArySearchDefinition {
 }
 
 impl NArySearchDefinition {
-    pub fn new(aprox_max_steps: u64, nary: u8) -> NArySearchDefinition {
-        assert!(nary > 1 && nary.count_ones() == 1);
+    /// Builds the n-ary search geometry for a search space of `2^ceil(log2(aprox_max_steps))`
+    /// steps, i.e. steps `0..2^ceil(log2(aprox_max_steps))` (upper bound exclusive).
+    ///
+    /// Crate-internal on purpose: protocol code must obtain the geometry through
+    /// [`ProgramDefinition::nary_def`](crate::loader::program_definition::ProgramDefinition::nary_def),
+    /// which passes `max_steps + 1`. A prover may legally claim `last_step == max_steps`
+    /// (the on-chain COMMITMENT script checks `last_step <= max_steps`), and the search must
+    /// then be able to reach `step + 1 == max_steps`. Calling `new(max_steps, ..)` directly
+    /// leaves step `max_steps` outside the space when `max_steps` is a power of two, and
+    /// `get_hashes` panics at the end of the search (EMU-004). For any other `max_steps`,
+    /// `ceil(log2(max_steps + 1)) == ceil(log2(max_steps))`, so the `+ 1` changes nothing.
+    pub(crate) fn new(aprox_max_steps: u64, nary: u8) -> NArySearchDefinition {
+        // ProgramDefinition::from_config rejects a bad fanout as a config error; this stops a
+        // definition built some other way (e.g. a struct literal) from reaching a dispute.
+        assert!(
+            is_valid_nary(nary),
+            "nary_search must be a power of two in 2..={MAX_NARY_SEARCH}, got {nary}"
+        );
         let max_bits = f64::ceil(f64::log2(aprox_max_steps as f64));
         let max_steps = 2f64.powi(max_bits as i32) as u64;
         let nary_bits = f64::log2(nary as f64);
@@ -209,6 +235,14 @@ pub fn choose_segment(
         0
     };
     for i in 0..prover_hashes.hashes.len() {
+        if nary_type == NArySearchType::ReadValueChallenge {
+            // Hashes after the (agreed) conflict step are expected to differ, or are
+            // padding past the halt step: they must not steer the read-value search (EMU-005).
+            let step = nary_defs.step_from_base_and_bits(round, base_step, (i + 1) as u32);
+            if step > conflict_step.unwrap() {
+                break;
+            }
+        }
         let prover_hash = &prover_hashes.hashes[i];
         let my_hash = &my_hashes.hashes[i];
         if prover_hash != my_hash {

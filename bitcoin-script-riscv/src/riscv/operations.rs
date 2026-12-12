@@ -336,7 +336,6 @@ pub fn shift_value_with_tables(
 
 #[cfg(test)]
 mod tests {
-    use crate::riscv::script_utils::*;
 
     use super::*;
 

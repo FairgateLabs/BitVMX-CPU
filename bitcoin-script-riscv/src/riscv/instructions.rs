@@ -35,7 +35,7 @@ pub fn validate_register_address(
 
         let base = if i < 3 {
             //verify the constant part of the address
-            stack.byte(((base_register_address & 0xFF00_0000 >> (i * 8)) >> ((3 - i) * 8)) as u8)
+            stack.byte(((base_register_address & (0xFF00_0000 >> (i * 8))) >> ((3 - i) * 8)) as u8)
         } else {
             //verify the address pointed by the register
             stack.copy_var(register)
@@ -54,7 +54,105 @@ pub fn verify_memory_witness(
     stack.equals(mem_witness, true, witness, true);
 }
 
+// Asserts that the opcode is one of the encodings the emulator executes as a nop:
+// rd == x0 for OP-IMM (0x13), OP (0x33), LUI (0x37), AUIPC (0x17) at micro 0,
+// rd == x0 for LOAD (0x03) at micro 2 (the misaligned load ends early), FENCE (0x0f), or EBREAK.
+pub fn verify_nop_opcode(stack: &mut StackTracker, trace_read: &STraceRead) {
+    verify_not_faulting_nop(stack, trace_read);
+
+    let ebreak = stack.number_u32(0x0010_0073);
+    is_equal_to(stack, &trace_read.opcode, &ebreak);
+    stack.to_altstack();
+    stack.drop(ebreak);
+
+    stack.copy_var_sub_n(trace_read.opcode, 5);
+    stack.copy_var_sub_n(trace_read.opcode, 6);
+    stack.copy_var_sub_n(trace_read.opcode, 7);
+    stack.copy_var(trace_read.micro);
+    stack.custom(
+        script! {
+            OP_TOALTSTACK                               // n5 n6 n7 | micro
+            OP_SWAP                                     // n5 n7 n6
+            OP_DUP 8 OP_LESSTHAN OP_TOALTSTACK          // n5 n7 n6 | micro (rd bit 0 == 0)
+            OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD
+            OP_ADD                                      // n5 major_opcode
+            OP_SWAP 0 OP_EQUAL
+            OP_FROMALTSTACK OP_BOOLAND                  // major rd_is_zero
+            OP_SWAP OP_FROMALTSTACK OP_SWAP             // rd_is_zero micro major
+            OP_DUP 0x13 OP_EQUAL
+            OP_OVER 0x33 OP_EQUAL OP_BOOLOR
+            OP_OVER 0x37 OP_EQUAL OP_BOOLOR
+            OP_OVER 0x17 OP_EQUAL OP_BOOLOR
+            OP_OVER 0x0f OP_EQUAL OP_BOOLOR             // rd_is_zero micro major nop_class
+            2 OP_PICK 0 OP_EQUAL OP_BOOLAND             // rd_is_zero micro major (nop_class && micro == 0)
+            OP_SWAP 0x03 OP_EQUAL                       // rd_is_zero micro a is_load
+            OP_ROT 2 OP_EQUAL OP_BOOLAND                // rd_is_zero a (is_load && micro == 2)
+            OP_BOOLOR OP_BOOLAND
+        }
+        .compile(),
+        4,
+        true,
+        0,
+        "is_nop_opcode",
+    );
+    stack.from_altstack();
+    stack.op_boolor();
+    stack.op_verify();
+}
+
+pub fn verify_rd_not_zero(stack: &mut StackTracker, rd: StackVariable) {
+    let copy = stack.copy_var(rd);
+    stack.explode(copy);
+    stack.op_add();
+    stack.number(0);
+    stack.op_greaterthan();
+    stack.op_verify();
+}
+
+/// Single-step instructions always run at micro 0. The micro of step `s+1` is already bound
+/// to the agreed step `s`, so this is defence in depth (SCR-007 item 4).
+pub fn verify_micro_zero(stack: &mut StackTracker, micro: StackVariable) {
+    stack.move_var(micro);
+    let zero = stack.number(0);
+    stack.equals(micro, true, zero, true);
+}
+
+// Two encodings of the nop class are not executed by the emulator, so the leaf must not prove them
+// either (DSP-004): fence.i, and an OP-IMM shift with bit 25 (RV64 shamt bit 5) set.
+fn verify_not_faulting_nop(stack: &mut StackTracker, trace_read: &STraceRead) {
+    stack.copy_var_sub_n(trace_read.opcode, 1); // bits 27:24
+    stack.copy_var_sub_n(trace_read.opcode, 4); // bits 15:12
+    stack.copy_var_sub_n(trace_read.opcode, 6); // bits 7:4
+    stack.copy_var_sub_n(trace_read.opcode, 7); // bits 3:0
+    stack.custom(
+        script! {
+            OP_SWAP OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD
+            OP_ADD                                      // n1 n4 major (rd bit 0 is zero for a nop)
+            OP_SWAP OP_DUP 8 OP_GREATERTHANOREQUAL
+            OP_IF 8 OP_SUB OP_ENDIF                     // n1 major funct3
+            OP_DUP 0 OP_NUMNOTEQUAL
+            2 OP_PICK 0x0f OP_NUMEQUAL OP_BOOLAND       // n1 major funct3 is_fence_i
+            OP_TOALTSTACK
+            OP_DUP 1 OP_NUMEQUAL
+            OP_SWAP 5 OP_NUMEQUAL OP_BOOLOR             // n1 major is_shift_funct3
+            OP_SWAP 0x13 OP_NUMEQUAL OP_BOOLAND         // n1 is_shift
+            OP_SWAP
+            OP_DUP 8 OP_GREATERTHANOREQUAL OP_IF 8 OP_SUB OP_ENDIF
+            OP_DUP 4 OP_GREATERTHANOREQUAL OP_IF 4 OP_SUB OP_ENDIF
+            2 OP_GREATERTHANOREQUAL                     // is_shift bit_25
+            OP_BOOLAND                                  // is_rv64_shift
+            OP_FROMALTSTACK OP_BOOLOR OP_NOT OP_VERIFY
+        }
+        .compile(),
+        4,
+        false,
+        0,
+        "verify_not_faulting_nop",
+    );
+}
+
 pub fn op_nop(stack: &mut StackTracker, trace_read: &STraceRead) -> STraceStep {
+    verify_nop_opcode(stack, trace_read);
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::default());
 
     move_and_drop(stack, trace_read.opcode);
@@ -96,8 +194,8 @@ pub fn op_ecall(
 
     let (mut stack_halt, mut stack_if_false) = stack.open_if();
 
-    //any opcode other than halt (93) is treated as a nop
-    op_nop(&mut stack_if_false, trace_read);
+    //any syscall other than halt (93) is treated as a nop, but a7 is still read (so its value can be challenged)
+    op_ecall_continue(&mut stack_if_false, trace_read, base_register_address);
 
     //verify the memory witness
     verify_memory_witness(
@@ -110,8 +208,7 @@ pub fn op_ecall(
     let ecall = stack_halt.number_u32(0x00000073);
     stack_halt.equals(trace_read.opcode, true, ecall, true);
 
-    //micro is not used
-    move_and_drop(&mut stack_halt, trace_read.micro);
+    verify_micro_zero(&mut stack_halt, trace_read.micro);
 
     //save the program counter
     stack_halt.to_altstack();
@@ -161,6 +258,44 @@ pub fn op_ecall(
     STraceStep::new(ret[0], ret[1], ret[2], ret[3])
 }
 
+fn op_ecall_continue(
+    stack: &mut StackTracker,
+    trace_read: &STraceRead,
+    base_register_address: u32,
+) -> STraceStep {
+    verify_memory_witness(
+        stack,
+        trace_read.mem_witness,
+        MemoryWitness::new(
+            MemoryAccessType::Register,
+            MemoryAccessType::Unused,
+            MemoryAccessType::Unused,
+        ),
+    );
+    let ecall = stack.number_u32(0x00000073);
+    stack.equals(trace_read.opcode, true, ecall, true);
+    verify_micro_zero(stack, trace_read.micro);
+    stack.to_altstack(); // pc
+    move_and_drop(stack, trace_read.read_2_value);
+    move_and_drop(stack, trace_read.read_2_add);
+    move_and_drop(stack, trace_read.read_1_value);
+    let add_ra7 = stack.number_u32(base_register_address + (REGISTER_A7_ECALL_ARG as u32) * 4);
+    stack.equals(trace_read.read_1_add, true, add_ra7, true);
+
+    let write_add = stack.number_u32(0);
+    let write_value = stack.number_u32(0);
+
+    let tables = StackTables::new(stack, true, true, 0, 0, 0);
+    stack.from_altstack();
+    let pc = pc_next(stack, &tables, trace_read.program_counter);
+    stack.to_altstack();
+    tables.drop(stack);
+    stack.from_altstack();
+
+    let micro = stack.number(0);
+    STraceStep::new(write_add, write_value, pc, micro)
+}
+
 pub fn op_conditional(
     instruction: &Instruction,
     stack: &mut StackTracker,
@@ -184,8 +319,7 @@ pub fn op_conditional(
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::no_write());
 
-    //micro is not used
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -324,7 +458,7 @@ pub fn op_jal(
     move_and_drop(stack, trace_read.read_1_value);
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     let pc = stack.copy_var(trace_read.program_counter);
 
@@ -373,7 +507,7 @@ pub fn op_jalr(
     //these value are not used. can be droped or we can avoid to commit them
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -438,11 +572,13 @@ pub fn op_arithmetic_imm(
 
     let (imm, rs1, rd, bit_extension) =
         decode_i_type(stack, &tables, trace_read.opcode, func3, 0x13, func7);
+    // rd == x0 is executed as a nop and proven with the nop leaf
+    verify_rd_not_zero(stack, rd);
 
     //these value are not used. can be droped or we can avoid to commit them
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::rur());
 
@@ -540,11 +676,12 @@ pub fn op_arithmetic(
         R_TYPE_OPCODE,
         func7,
     );
+    // rd == x0 is executed as a nop and proven with the nop leaf
+    verify_rd_not_zero(stack, rd);
 
     verify_memory_witness(stack, trace_read.mem_witness, MemoryWitness::registers());
 
-    //these value are not used. can be droped or we can avoid to commit them
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
 
     // assert rs1 + base_register_address == read_1 address
     validate_register_address(stack, trace_read.read_1_add, rs1, base_register_address);
@@ -717,11 +854,13 @@ pub fn op_upper(
     };
 
     let (imm, rd) = decode_u_type(stack, &tables, trace_read.opcode, expected_opcode);
+    // rd == x0 is executed as a nop and proven with the nop leaf
+    verify_rd_not_zero(stack, rd);
 
     // These value are not used
     move_and_drop(stack, trace_read.read_2_add);
     move_and_drop(stack, trace_read.read_2_value);
-    move_and_drop(stack, trace_read.micro);
+    verify_micro_zero(stack, trace_read.micro);
     move_and_drop(stack, trace_read.read_1_add);
     move_and_drop(stack, trace_read.read_1_value);
 
@@ -892,6 +1031,12 @@ pub fn execute_step(
     }
 }
 
+fn decode_or_not_implemented(opcode: u32) -> Result<Instruction, ScriptValidation> {
+    riscv_decode::decode(opcode).map_err(|e| {
+        ScriptValidation::InstructionNotImplemented(format!("0x{:08x}: {:?}", opcode, e))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn verify(
     instruction_mapping: &Option<InstructionMapping>,
@@ -917,10 +1062,16 @@ pub fn verify(
     let micro = trace.read_pc.pc.get_micro();
 
     if let Some(mapping) = instruction_mapping {
-        let instruction = riscv_decode::decode(opcode).unwrap();
-        println!("instruction to verify: {:?}", instruction);
-        let key = get_key_from_instruction_and_micro(&instruction, micro);
-        let (verification_script, _requires_witness) = mapping.get(&key).unwrap();
+        let instruction = decode_or_not_implemented(opcode)?;
+        let (verification_script, _requires_witness) =
+            get_key_from_instruction_and_micro(&instruction, micro)
+                .and_then(|key| mapping.get(&key))
+                .ok_or_else(|| {
+                    ScriptValidation::InstructionNotImplemented(format!(
+                        "{:?} micro {}",
+                        instruction, micro
+                    ))
+                })?;
         stack.custom(verification_script.clone(), consumes, false, 0, "verify");
     } else {
         verify_execution(
@@ -946,9 +1097,7 @@ pub fn verify_execution(
     micro: u8,
     program: ProgramSpec,
 ) -> Result<(), ScriptValidation> {
-    let instruction = riscv_decode::decode(opcode).unwrap();
-    println!("instruction to verify: {:?}", instruction);
-    // println!("instruction to hex: {:2x}", instruction.into());
+    let instruction = decode_or_not_implemented(opcode)?;
     let result_step = execute_step(
         stack,
         &trace_read,
@@ -1003,6 +1152,51 @@ mod tests {
     use super::*;
 
     const BASE_REGISTER_ADDRESS: u32 = 0xA000_0000;
+
+    fn nop_leaf_accepts(opcode: u32) -> bool {
+        let mut stack = StackTracker::new();
+        let t = STraceRead::load(&mut stack, 0, 0, 0, 0, 0, 0x8000_0000, 0, opcode);
+        verify_nop_opcode(&mut stack, &t);
+        for var in [
+            t.opcode,
+            t.micro,
+            t.program_counter,
+            t.read_2_value,
+            t.read_2_add,
+            t.read_1_value,
+            t.read_1_add,
+            t.mem_witness,
+        ] {
+            stack.drop(var);
+        }
+        stack.op_true();
+        stack.run().success
+    }
+
+    // DSP-004: the nop leaf must not accept what the emulator faults on
+    #[test]
+    fn test_nop_opcode_rejects_faulting_encodings() {
+        // fence, ebreak, addi x0, slli x0, srli x0 (shamt 31), srai x0, add x0, lui x0, auipc x0
+        for opcode in [
+            0x0ff0_000f,
+            0x0010_0073,
+            0x0000_0013,
+            0x0030_9013,
+            0x01f0_d013,
+            0x4030_d013,
+            0x0000_0033,
+            0x0000_0037,
+            0x0000_0017,
+            // other OP-IMM with bit 25 set is just part of the immediate
+            0x0200_0013,
+        ] {
+            assert!(nop_leaf_accepts(opcode), "0x{opcode:08x}");
+        }
+        // fence.i, slli/srli/srai x0 with shamt >= 32
+        for opcode in [0x0000_100f, 0x0280_9013, 0x0230_d013, 0x4230_d013] {
+            assert!(!nop_leaf_accepts(opcode), "0x{opcode:08x}");
+        }
+    }
 
     #[test]
     fn test_conditional() {

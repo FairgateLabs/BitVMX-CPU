@@ -25,3 +25,5 @@ tests/resources/
 
 # Test error log
 _coin/reference_tests/error.log
+/.render/
+Cargo.lock

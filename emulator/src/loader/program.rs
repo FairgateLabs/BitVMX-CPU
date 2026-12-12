@@ -1,8 +1,5 @@
 use std::cmp::Ordering;
 
-use bitcoin_script_riscv::riscv::instruction_mapping::{
-    get_key_from_instruction_and_micro, get_required_microinstruction,
-};
 use bitvmx_cpu_definitions::{
     constants::LAST_STEP_INIT,
     memory::{Chunk, MemoryAccessType, SectionDefinition},
@@ -14,7 +11,8 @@ use serde_big_array::BigArray;
 use tracing::{error, info};
 
 use crate::{
-    constants::*, loader::program_definition::ProgramDefinition, EmulatorError, ExecutionResult,
+    constants::*, executor::fetcher::decode_instruction,
+    loader::program_definition::ProgramDefinition, EmulatorError, ExecutionResult,
 };
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -142,7 +140,8 @@ impl Registers {
     }
 
     pub fn get_last_register_address(&self) -> u32 {
-        self.base_address + (RISCV32_REGISTERS as u32 * 4 + AUX_REGISTERS as u32 * 4)
+        // address of the last (AUX_2) register, inclusive
+        self.base_address + ((RISCV32_REGISTERS + AUX_REGISTERS - 1) as u32 * 4)
     }
 
     pub fn get(&self, idx: u32) -> u32 {
@@ -212,9 +211,13 @@ impl Program {
         if !input.is_empty() && self.step == 0 {
             if let Some(section) = self.find_section_by_name_mut(input_section_name) {
                 let input_as_u32 = vec_u8_to_vec_u32(&input, little_endian);
-                for (i, byte) in input_as_u32.iter().enumerate() {
-                    section.data[i] = *byte;
+                if input_as_u32.len() > section.data.len() {
+                    return Err(ExecutionResult::InputTooLarge(
+                        input.len() as u64,
+                        section.size,
+                    ));
                 }
+                section.data[..input_as_u32.len()].copy_from_slice(&input_as_u32);
             } else {
                 return Err(ExecutionResult::SectionNotFound(
                     input_section_name.to_string(),
@@ -376,27 +379,24 @@ impl Program {
         Ok(())
     }
 
+    /// Every word of the code sections must decode, and must not be one of the encodings on which
+    /// the emulator and the EXECUTE leaves would disagree (see `decode_instruction`). Other
+    /// unimplemented instructions are allowed, since compilers emit `unimp` in unreachable code:
+    /// the emulator faults on them and no leaf proves them.
     pub fn check_sections_with_invalid_opcode(&self) -> Result<(), EmulatorError> {
-        let section_with_invalid_opcode = self.sections.iter().find(|section| {
-            section.is_code
-                && section
-                    .data
-                    .iter()
-                    .find(|opcode| riscv_decode::decode(u32::from_be(**opcode)).is_err())
-                    .is_some()
-        });
-
-        if let Some(section_with_invalid_opcode) = section_with_invalid_opcode {
-            return Err(EmulatorError::CantLoadPorgram(format!(
-                "Cannot load program: code section '{}' has invalid opcode '{}'",
-                section_with_invalid_opcode.name,
-                section_with_invalid_opcode
-                    .data
-                    .iter()
-                    .find(|opcode| riscv_decode::decode(u32::from_be(**opcode)).is_err())
-                    .map(|opcode| u32::from_be(*opcode))
-                    .unwrap()
-            )));
+        for section in self.sections.iter().filter(|section| section.is_code) {
+            for (i, word) in section.data.iter().enumerate() {
+                let opcode = u32::from_be(*word);
+                if let Err(e) = decode_instruction(opcode) {
+                    return Err(EmulatorError::CantLoadPorgram(format!(
+                        "Cannot load program: code section '{}' has invalid opcode 0x{:08x} at 0x{:08x}: {:?}",
+                        section.name,
+                        opcode,
+                        section.start as usize + i * 4,
+                        e
+                    )));
+                }
+            }
         }
 
         Ok(())
@@ -496,6 +496,9 @@ impl Program {
     pub fn read_instruction(&self, address: u32) -> Result<u32, ExecutionResult> {
         if cfg!(target_endian = "big") {
             panic!("Big endian machine not supported");
+        }
+        if !address.is_multiple_of(4) {
+            return Err(ExecutionResult::UnalignedJump(address));
         }
         let section = self.find_section(address)?;
         if !section.is_code {
@@ -629,7 +632,8 @@ impl Program {
                     .chunks(chunk_size as usize)
                     .enumerate()
                     .map(|(index, chunk)| {
-                        let offset = section.start + index as u32 * chunk_size;
+                        // chunk_size is in words, addresses are in bytes
+                        let offset = section.start + index as u32 * chunk_size * 4;
                         let data = chunk.iter().map(|opcode| u32::from_be(*opcode)).collect();
                         Chunk {
                             base_addr: offset,
@@ -640,10 +644,32 @@ impl Program {
             .collect()
     }
 
+    // The registers have loader-defined initial values (e.g. SP), so they are committed as
+    // initialized data. Their values live in `self.registers`, not in the section data.
     pub fn get_initialized_chunks(&self, chunk_size: u32) -> Vec<Chunk> {
-        self.get_chunks(chunk_size, |section| {
+        assert_eq!(
+            self.step, 0,
+            "initialized chunks must be computed from a freshly loaded program"
+        );
+
+        let mut chunks = self.get_chunks(chunk_size, |section| {
             section.initialized && !section.is_code
-        })
+        });
+
+        // appended last, so the indexes of the section chunks don't change
+        let base_address = self.registers.get_base_address();
+        chunks.extend(
+            self.registers
+                .value
+                .chunks(chunk_size as usize)
+                .enumerate()
+                .map(|(index, values)| Chunk {
+                    base_addr: base_address + index as u32 * chunk_size * 4,
+                    data: values.to_vec(),
+                }),
+        );
+
+        chunks
     }
 
     pub fn get_code_chunks(&self, chunk_size: u32) -> Vec<Chunk> {
@@ -658,8 +684,10 @@ impl Program {
             .sections
             .iter()
             .filter(|section| {
-                // we do inputs separately
-                !section.initialized && section.name != program_definition.input_section_name
+                // we do inputs separately, registers are initialized data
+                !section.initialized
+                    && !section.registers
+                    && section.name != program_definition.input_section_name
             })
             .map(|section| section.range())
             .collect();
@@ -669,24 +697,28 @@ impl Program {
             .expect("Input section not found");
 
         // input section is usually bigger than the actual input of the program, so the remaining space should be uninitialized
-        let input_size = program_definition
+        let input_size: u64 = program_definition
             .inputs
             .iter()
-            .fold(0, |acc, input| acc + input.size);
-
-        let (start, end) = input_section.range();
-        let uninit_start = start + input_size as u32;
+            .map(|input| input.size)
+            .sum();
 
         assert!(
-            uninit_start <= end,
-            "Input size ({}) exceeds input section size ({}..{})",
+            input_size <= input_section.size as u64,
+            "Input size ({}) exceeds input section size ({})",
             input_size,
-            start,
-            end
+            input_section.size
         );
 
-        if uninit_start < end {
-            uninitialized.push((uninit_start, end));
+        // An initialized (PROGBITS) input section keeps its ELF contents after the input,
+        // so its tail is not zero and must not be challengeable as uninitialized.
+        if !input_section.initialized {
+            // load_input pads the last input word with zeros; start the range at the next word
+            let used = (input_size + 3) & !3;
+            if used < input_section.size as u64 {
+                let (start, end) = input_section.range();
+                uninitialized.push((start + used as u32, end));
+            }
         }
 
         SectionDefinition {
@@ -805,90 +837,19 @@ pub fn load_elf(fname: &str, show_sections: bool) -> Result<Program, EmulatorErr
     });
 
     program.sanity_check(Some(STACK_BASE_ADDRESS))?;
+    let entry = program.pc.get_address();
+    if !entry.is_multiple_of(4)
+        || !program.find_section(entry).map(|s| s.is_code).unwrap_or(false)
+    {
+        return Err(EmulatorError::CantLoadPorgram(format!(
+            "Invalid entrypoint 0x{:08x}: must be 4-byte aligned and inside a code section",
+            entry
+        )));
+    }
     program.merge_sections();
     program.generate_sections_definitions();
 
     Ok(program)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Code {
-    pub address: u32,
-    pub micro: u8,
-    pub opcode: u32,
-    pub key: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RomCommitment {
-    pub entrypoint: u32,
-    pub code: Vec<Code>,
-    pub constants: Vec<(u32, u32)>,        //address, data
-    pub zero_initialized: Vec<(u32, u32)>, //start, size
-}
-
-pub fn generate_rom_commitment(program: &Program) -> Result<RomCommitment, EmulatorError> {
-    let mut rom_commitment = RomCommitment {
-        entrypoint: program.pc.get_address(),
-        code: Vec::new(),
-        constants: Vec::new(),
-        zero_initialized: Vec::new(),
-    };
-
-    for section in &program.sections {
-        if section.is_code {
-            for i in 0..section.size / 4 {
-                let position = section.start + i * 4;
-                let data = program.read_mem(position, false)?;
-
-                let instruction = riscv_decode::decode(data).unwrap_or_else(|_| {
-                    panic!(
-                        "code section with undecodeable instruction: 0x{:08x} at position: 0x{:08x}",
-                        data, position
-                    )
-                });
-                let micros = get_required_microinstruction(&instruction);
-                for micro in 0..micros {
-                    let key = get_key_from_instruction_and_micro(&instruction, micro);
-                    info!(
-                        "PC: 0x{:08x} Micro: {} Opcode: 0x{:08x} Key: {}",
-                        position, micro, data, key
-                    );
-                    rom_commitment.code.push(Code {
-                        address: position,
-                        micro,
-                        opcode: data,
-                        key,
-                    });
-                }
-            }
-        }
-    }
-    for section in &program.sections {
-        if !section.is_code && section.initialized {
-            for i in 0..section.size / 4 {
-                let position = section.start + i * 4;
-                let data = program.read_mem(position, false)?;
-                info!("Address: 0x{:08x} value: 0x{:08x}", position, data);
-                rom_commitment.constants.push((position, data));
-            }
-        }
-    }
-    for section in &program.sections {
-        if !section.is_code && !section.initialized {
-            info!(
-                "Zero initialized range: start: 0x{:08x} size: 0x{:08x}",
-                section.start, section.size
-            );
-            rom_commitment
-                .zero_initialized
-                .push((section.start, section.size));
-        }
-    }
-
-    info!("Entrypoint: 0x{:08x}", program.pc.get_address());
-
-    Ok(rom_commitment)
 }
 
 #[cfg(test)]

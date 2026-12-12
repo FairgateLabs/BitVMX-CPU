@@ -72,6 +72,9 @@ pub enum ExecutionResult {
 
     #[error("Can't read from execute only section")]
     ReadFromExecuteOnlySection,
+
+    #[error("Input of {0} bytes does not fit in the input section ({1} bytes)")]
+    InputTooLarge(u64, u32),
 }
 
 pub mod constants {
